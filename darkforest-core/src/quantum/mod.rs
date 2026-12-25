@@ -24,6 +24,7 @@ pub mod ops;
 pub mod operators;
 pub mod process;
 pub mod pulse;
+pub mod rb;
 
 pub use adjoint::{
     lindblad_evolve_adjoint, lindblad_evolve_adjoint_batch, lindblad_evolve_driven_adjoint,
@@ -76,4 +77,8 @@ pub use process::{
 };
 pub use pulse::{
     driven_lindblad_evolve_rk4, pure_state_infidelity, ControlPulse, DrivenLindbladModel,
+};
+pub use rb::{
+    estimate_epg_from_survival, evaluate_non_markovian_sequence, naive_gate_pulses,
+    sample_rb_sequence, NativeGate, UniversalCompilerCheckpoint, UniversalGateCompiler,
 };

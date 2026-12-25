@@ -30,6 +30,10 @@ name = "autonomous_qpu_stabilizer"
 path = "src/bin/autonomous_qpu_stabilizer.rs"
 
 [[bin]]
+name = "randomized_benchmarking_tls"
+path = "src/bin/randomized_benchmarking_tls.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

@@ -1467,3 +1467,126 @@ fn autonomous_qpu_stabilizer_decouples_unseen_tls_from_noisy_shots() {
         "expected autonomous noisy-shot unseen TLS Haar F_avg > 0.96, got {fid}"
     );
 }
+
+#[test]
+fn universal_compiler_beats_naive_in_non_markovian_rb() {
+    use darkforest_core::quantum::{
+        cardinal_states_1q, evaluate_non_markovian_sequence, gate_process_infidelity_1q,
+        lindblad_evolve_driven_adjoint_batch, naive_gate_pulses, sample_rb_sequence, NativeGate,
+        UniversalGateCompiler,
+    };
+
+    let zi = pauli_string("ZI").unwrap();
+    let iz = pauli_string("IZ").unwrap();
+    let swap_op = pauli_string("XX")
+        .unwrap()
+        .add(&pauli_string("YY").unwrap())
+        .unwrap()
+        .scale_real(0.5)
+        .unwrap();
+    let sm_i = pauli_string("-I").unwrap();
+    let i_sm = pauli_string("I-").unwrap();
+    let xi = pauli_string("XI").unwrap();
+    let yi = pauli_string("YI").unwrap();
+
+    let cardinal_se: Vec<ComplexValue> = cardinal_states_1q()
+        .into_iter()
+        .map(|r| r.kron(&state_zero()).unwrap())
+        .collect();
+    let slices = 10usize;
+    let dt = 0.10f32;
+    let ws = 0.30f32;
+
+    let compiler = UniversalGateCompiler::new(32, slices, 5.5, 101).unwrap();
+    let params = compiler.parameters();
+    let mut opt = AdamW::new(0.03, 0.9, 0.999, 1e-8, 0.0);
+
+    // Train a single gate-conditioned MLP across all 4 native gates {X, Y, H, SX}
+    // over a range of drifting TLS defects
+    let train_tls = [(0.20f32, 0.65f32), (0.55, 0.65), (0.20, 0.95), (0.55, 0.95)];
+    for _ in 0..55 {
+        opt.zero_grad(&params);
+        let mut total_loss: Option<Value> = None;
+        let mut count = 0usize;
+        for &(we, g_swap) in &train_tls {
+            for &gate in &NativeGate::ALL {
+                let (px, py, pz) = compiler
+                    .compile_gate(gate, ws, we, g_swap, xi.clone(), yi.clone(), zi.clone())
+                    .unwrap();
+                let evolved_se = lindblad_evolve_driven_adjoint_batch(
+                    &cardinal_se,
+                    &[
+                        (scalar(ws), zi.clone()),
+                        (scalar(we), iz.clone()),
+                        (scalar(g_swap), swap_op.clone()),
+                    ],
+                    &[px, py, pz],
+                    &[(scalar(0.015), sm_i.clone()), (scalar(0.08), i_sm.clone())],
+                    dt,
+                    slices,
+                    2,
+                )
+                .unwrap();
+                let evolved_s: Vec<ComplexValue> = evolved_se
+                    .iter()
+                    .map(|r| partial_trace_env(r, 2, 2).unwrap())
+                    .collect();
+                let infid = gate_process_infidelity_1q(&evolved_s, &gate.unitary()).unwrap();
+                total_loss = Some(match total_loss {
+                    None => infid,
+                    Some(acc) => acc.add(&infid).unwrap(),
+                });
+                count += 1;
+            }
+        }
+        let loss = total_loss.unwrap().scale(1.0 / (count as f32)).unwrap();
+        loss.backward();
+        opt.step(&params, Some(5.0));
+    }
+
+    // Evaluate depth-8 Non-Markovian RB (TLS NEVER reset between gates!) on UNSEEN TLS
+    let (unseen_we, unseen_g) = (0.38f32, 0.80f32);
+    let mut naive_sum = 0.0f32;
+    let mut neural_sum = 0.0f32;
+    let n_circuits = 4usize;
+
+    for c in 0..n_circuits {
+        let seq = sample_rb_sequence(8, 500 + c as u64);
+        naive_sum += evaluate_non_markovian_sequence(
+            &seq,
+            ws,
+            unseen_we,
+            unseen_g,
+            0.015,
+            0.08,
+            slices,
+            dt,
+            |g| naive_gate_pulses(g, slices, dt, xi.clone(), yi.clone(), zi.clone()),
+        )
+        .unwrap();
+
+        neural_sum += evaluate_non_markovian_sequence(
+            &seq,
+            ws,
+            unseen_we,
+            unseen_g,
+            0.015,
+            0.08,
+            slices,
+            dt,
+            |g| {
+                compiler
+                    .compile_gate(g, ws, unseen_we, unseen_g, xi.clone(), yi.clone(), zi.clone())
+                    .unwrap()
+            },
+        )
+        .unwrap();
+    }
+
+    let naive_avg = naive_sum / (n_circuits as f32);
+    let neural_avg = neural_sum / (n_circuits as f32);
+    assert!(
+        neural_avg > 0.85 && neural_avg > naive_avg + 0.25,
+        "expected Neural Universal Compiler depth-8 RB ({neural_avg:.4}) >> Naive ({naive_avg:.4})"
+    );
+}

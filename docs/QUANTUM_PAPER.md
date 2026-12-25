@@ -85,3 +85,16 @@ Training a 2-layer Rust MLP (`NeuralQuantumController`) end-to-end through `lind
 | $\omega_E = 0.50, g_{\text{swap}} = 0.90$ | **0.9860** | **136.1 µs** | **~6,600×** |
 | $\omega_E = 0.25, g_{\text{swap}} = 0.95$ | **0.9838** | **60.3 µs** | **~14,900×** |
 | $\omega_E = 0.45, g_{\text{swap}} = 0.65$ | **0.9861** | **37.1 µs** | **~24,200×** |
+
+### 2.5 Non-Markovian Randomized Benchmarking under Persistent Hidden-TLS
+
+Evaluating deep random sequences from `{X, Y, H, SX}` continuously on a persistent 4×4 `Qubit ⊗ TLS` system (without resetting the TLS between gates) at an unseen TLS defect ($\omega_E = 0.38, g_{\text{swap}} = 0.80$), compiled in **`20.7 µs/gate`** from a single `22.9 KB` `UniversalGateCompiler`:
+
+| Circuit Depth $L$ | Naive Survival $F(L)$ | Dark Forest $F(L)$ | Naive EPG | Dark Forest EPG |
+|---:|---:|---:|---:|---:|
+| 1 | 0.9105 | **0.9954** | 8.95% | **0.46%** |
+| 2 | 0.5414 | **0.9816** | 35.62% | **0.93%** |
+| 4 | 0.5480 | **0.9636** | 22.17% | **0.94%** |
+| 8 | 0.4592 | **0.9174** | 41.11% | **1.12%** |
+| 12 | 0.5715 | **0.9037** | 7.48% | **0.88%** |
+| 16 | 0.5261 | **0.8623** | 8.43% | **1.00%** |

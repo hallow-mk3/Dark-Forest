@@ -45,15 +45,34 @@ On **unseen spectrally-diffused TLS defects** (`cargo run --release --bin neural
 
 Dark Forest also includes `NeuralQuantumPhysics` (a Physics-Constrained Neural Lindbladian) that discovers unknown nonlinear drive-dependent AC Stark shifts $\omega_z(u)$ and drive-induced dephasing $\gamma_\phi(u)$ while strictly preserving Hermiticity, complete positivity, and $\operatorname{Tr}(\rho) = 1$.
 
+### Non-Markovian Randomized Benchmarking (Persistent Hidden-TLS, Unseen Defect)
+
+Running `cargo run --release --bin randomized_benchmarking_tls` trains a single `22.9 KB` `UniversalGateCompiler` across `{X, Y, H, SX}` (`20.7 µs/gate`) and executes deep random circuits ($L = 1 \dots 16$) continuously on a persistent 4×4 `Qubit ⊗ TLS` system **without resetting the TLS between gates**:
+
+| Circuit Depth $L$ | Naive Survival $F(L)$ | Dark Forest $F(L)$ | Dark Forest EPG |
+|---:|---:|---:|---:|
+| 1 | 0.9105 | **0.9954** | **0.46%** |
+| 2 | 0.5414 | **0.9816** | **0.93%** |
+| 4 | 0.5480 | **0.9636** | **0.94%** |
+| 8 | 0.4592 | **0.9174** | **1.12%** |
+| 12 | 0.5715 | **0.9037** | **0.88%** |
+| 16 | 0.5261 | **0.8623** | **1.00%** |
+
 ---
 
 ## Quick Start
 
 ```bash
-# 1. Run the 19-test quantum + AI autograd verification suite
+# 1. Run the 22-test quantum + AI autograd verification suite
 cargo test --release -p darkforest-core --test quantum_autograd_test
 
-# 2. Zero-Shot Neural Quantum Controller & Physics-Constrained Neural Lindbladian
+# 2. Non-Markovian Randomized Benchmarking (Universal 4-gate compiler, 20.7 µs/gate)
+cargo run --release -p darkforest-core --bin randomized_benchmarking_tls
+
+# 3. End-to-End Autonomous QPU Stabilizer (raw noisy shots -> decoupled gate in ~30 µs)
+cargo run --release -p darkforest-core --bin autonomous_qpu_stabilizer
+
+# 4. Zero-Shot Neural Quantum Controller & Physics-Constrained Neural Lindbladian
 cargo run --release -p darkforest-core --bin neural_quantum_controller
 
 # 2. Closed-loop Non-Markovian hidden-TLS discovery & autonomous pulse decoupling
