@@ -1,14 +1,48 @@
 # Dark Forest
 
-**A compiled Rust autograd engine for learning the physics of noisy quantum hardware—3.4× to 7.1× faster than PyTorch on open-quantum-system dynamics.**
+**A compiled Rust & CUDA autograd engine uniting AI and Noisy Quantum Hardware Physics.**  
+*Zero Python required. Single native binary. 3.4×–7.1× faster than PyTorch on open-quantum-system dynamics.*
 
-Dark Forest is a standalone Rust automatic differentiation engine purpose-built for characterizing, simulating, and controlling real noisy quantum processors. It combines complex-valued Wirtinger autograd, O(1)-graph-size `f64` Heisenberg-picture adjoint Lindblad solvers, non-Markovian hidden-TLS defect discovery, exact Haar-averaged 1- and 2-qubit gate synthesis under cryogenic line distortion, SPAM readout learning from raw bitstring shots, and Fisher Information active experiment design—all in a single zero-Python native binary (with optional PyO3 Python bindings for Qiskit/IBM interop).
+Dark Forest started as a deterministic, zero-allocator-surprise Rust & CUDA AI training engine (`StaticGPT2`, custom fused attention kernels, `< 12 MB` binary). Today, that same Rust autograd core fuses **neural networks** directly with **differentiable open-quantum-system physics**—enabling neural networks to discover hidden quantum hardware defects and compile noise-immune quantum gates in **20–35 microseconds**.
 
 ---
 
-## Verified Performance vs. PyTorch
+## Why Unite AI and Quantum Physics in Rust?
 
-Head-to-head benchmark (`python benchmark/bench_quantum_vs_pytorch.py`, identical `f64`/`complex128` precision, Batch = 6, 20 RK4 steps, full forward + backward pass):
+Modern AI frameworks (PyTorch, JAX) are built around Python dispatch for huge real-valued tensors. When you combine **AI** with **real noisy quantum hardware** (superconducting qubits, oxide TLS defects, cryogenic pulse distortion, finite-shot readout), you need:
+- **Neural networks + complex-valued Wirtinger autograd on the same tape** so gradients flow seamlessly from quantum density matrices ($\rho$) straight into neural weights ($\phi$).
+- **Near-zero dispatch overhead** on $2^n \times 2^n$ complex density matrices unrolled across dozens of ODE steps.
+- **Deterministic, sub-millisecond deployment** (`~22 KB` JSON checkpoints + a single Rust binary) fast enough to run beside a dilution refrigerator inside a qubit's coherence window.
+
+```text
+                       ┌───────────────────────────────────────────┐
+                       │      Dark Forest Rust + CUDA Core         │
+                       │  Tensor · Value Autograd · AdamW · CUDA   │
+                       └─────────────┬──────────────┬──────────────┘
+                                     │              │
+                 ┌───────────────────▼───┐      ┌───▼────────────────────────┐
+                 │   AI & LLM Runtime    │      │  Quantum Physics Engine    │
+                 │ · StaticGPT2 (CUDA)   │      │ · Complex / Wirtinger Grad │
+                 │ · Fused Attention     │      │ · f64 Heisenberg Adjoint   │
+                 │ · QuantumMLP / LoRA   │      │ · Partial Trace & BLP      │
+                 │ · Zero-alloc training │      │ · SPAM Readout & Shot NLL  │
+                 └───────────────────┬───┘      └───┬────────────────────────┘
+                                     │              │
+                                     └──────┬───────┘
+                                            ▼
+                 ┌──────────────────────────────────────────────────────────┐
+                 │        Hybrid AI × Quantum Hardware Control              │
+                 │  Raw QPU Shots ─▶ Neural Observer ─▶ Neural Compiler     │
+                 │         (25 µs end-to-end · 22.5 KB checkpoint)          │
+                 └──────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Headline Numbers (All Reproducible)
+
+### 1. Dark Forest vs. PyTorch on Open Quantum Systems (`f64` / `complex128`)
+Head-to-head benchmark (`python benchmark/bench_quantum_vs_pytorch.py`, Batch = 6, 20 RK4 steps, full forward + backward):
 
 | Hilbert Space | PyTorch CPU `complex128` | Dark Forest Rust `f64` Batched Adjoint | Speedup |
 |---|---:|---:|---:|
@@ -16,38 +50,15 @@ Head-to-head benchmark (`python benchmark/bench_quantum_vs_pytorch.py`, identica
 | **3-body (`8×8`: Qubit + 2 TLS)** | 44.91 ms | **7.68 ms** | **5.8× faster** |
 | **4-body (`16×16`: 2 Qubits + 2 TLS)** | 80.47 ms | **23.69 ms** | **3.4× faster** |
 
-*Unrolled vs. Adjoint inside Dark Forest (2-qubit, 40 RK4 steps, fwd+bwd): `0.895 ms` vs. `49.948 ms` (**55.8× faster**).*
+### 2. Autonomous Hidden-TLS Discovery & Microsecond Neural Pulse Compilation
+Real superconducting qubits couple to unobserved microscopic **Two-Level System (TLS)** defects that steal excitation and bounce it back, breaking standard Markovian Lindblad theory.
 
----
+- **Hidden-TLS Discovery (`discover_hidden_tls`)**: Detects BLP information backflow ($\mathcal{N}_{\text{BLP}} = 0.7486 > 0$), cuts fit MSE by **2,205×** vs. Markovian Lindblad, and lifts $|0\rangle \to |1\rangle$ gate fidelity on true hardware from **`0.4411` → `0.9912`** (**63.3× fewer errors**).
+- **Zero-Shot Neural Quantum Compiler (`neural_quantum_controller`)**: Trained purely through the `f64` adjoint physics engine (**zero supervised pulse labels**); compiles `0.984–0.986` exact Haar-fidelity pulses for unseen drifting TLS defects in **`31.8 µs`** (**~28,000× faster than GRAPE**).
+- **End-to-End Autonomous QPU Stabilizer (`autonomous_qpu_stabilizer`)**: Takes **raw 1,000-shot noisy measurements** → neural observer → neural pulse compiler → **`0.987–0.989` exact Haar fidelity** in **`25.1–34.5 µs`** from a **`22.5 KB`** checkpoint.
 
-## Flagship Capability: Autonomous Hidden-TLS Discovery & Decoupling
-
-Real superconducting qubits couple to unobserved microscopic Two-Level System (TLS) defects in the Josephson junction oxide, causing non-Markovian information backflow that breaks standard Lindblad theory. Running `cargo run --release --bin discover_hidden_tls` executes the full closed scientific loop:
-
-1. **Detect Non-Markovianity**: Breuer-Laine-Piilo witness $\mathcal{N}_{\text{BLP}} = 0.7486 > 0$ operationally proves hidden-bath backflow.
-2. **Markovian Failure**: Best 1-qubit Lindblad fit hits an irreducible MSE wall (`0.03683`).
-3. **Hidden-TLS Discovery**: Differentiating through `partial_trace_env` ($\operatorname{Tr}_E[\rho_{SE}(t)]$) + `lindblad_evolve_adjoint` drops MSE by **2,205×** (`1.67e-5`) and recovers the unobserved TLS frequency ($\omega_E$) and swap coupling ($g_{\text{swap}}$).
-4. **Autonomous Decoupling**: Using *only* the discovered TLS model, Dark Forest synthesizes a control pulse in **`133.8 ms`** that lifts $|0\rangle \to |1\rangle$ fidelity on the true hardware from **`0.4411` → `0.9912`** (**63.3× fewer gate errors**).
-
-Under **both** strong hidden-TLS coupling ($g_{\text{swap}} = 1.0$) and **cryogenic control-line distortion** ($r = 0.45$), Dark Forest synthesizes full-process 1-qubit gates (`X`: **`0.9776`**, `H`: **`0.9721`**, `SX`: **`0.9744`** exact Bowdrey Haar-averaged fidelity) in `< 1 s`, and 2-qubit `CZ` gates under $ZZ$ crosstalk + a spectator TLS (`8×8` Hilbert space) to **`> 0.95`** exact 2-qubit Haar fidelity in `~2 s`.
-
----
-
-## Hybrid AI × Quantum Physics: Zero-Shot Neural Quantum Controller
-
-When a hidden TLS defect spectrally diffuses to a new frequency $\omega_E$ or coupling $g_{\text{swap}}$, re-running GRAPE takes ~900 ms. Dark Forest fuses a Rust MLP (`NeuralQuantumController`) directly *into* its `f64` Heisenberg-picture adjoint Lindblad solver—training **purely from quantum gate fidelity (zero supervised pulse labels)** in `5.36 s`.
-
-On **unseen spectrally-diffused TLS defects** (`cargo run --release --bin neural_quantum_controller`):
-- `ω_E = 0.35, g_swap = 0.75` → exact Haar $F_{\text{avg}} =$ **`0.9857`** compiled in **`31.8 µs`** (**~28,000× faster than GRAPE**)
-- `ω_E = 0.50, g_swap = 0.90` → exact Haar $F_{\text{avg}} =$ **`0.9860`** compiled in **`136.1 µs`**
-- `ω_E = 0.25, g_swap = 0.95` → exact Haar $F_{\text{avg}} =$ **`0.9838`** compiled in **`60.3 µs`**
-- `ω_E = 0.45, g_swap = 0.65` → exact Haar $F_{\text{avg}} =$ **`0.9861`** compiled in **`37.1 µs`**
-
-Dark Forest also includes `NeuralQuantumPhysics` (a Physics-Constrained Neural Lindbladian) that discovers unknown nonlinear drive-dependent AC Stark shifts $\omega_z(u)$ and drive-induced dephasing $\gamma_\phi(u)$ while strictly preserving Hermiticity, complete positivity, and $\operatorname{Tr}(\rho) = 1$.
-
-### Non-Markovian Randomized Benchmarking (Persistent Hidden-TLS, Unseen Defect)
-
-Running `cargo run --release --bin randomized_benchmarking_tls` trains a single `22.9 KB` `UniversalGateCompiler` across `{X, Y, H, SX}` (`20.7 µs/gate`) and executes deep random circuits ($L = 1 \dots 16$) continuously on a persistent 4×4 `Qubit ⊗ TLS` system **without resetting the TLS between gates**:
+### 3. Non-Markovian Randomized Benchmarking (Persistent Hidden-TLS, Unseen Defect)
+Running `randomized_benchmarking_tls` compiles `{X, Y, H, SX}` in **`20.7 µs/gate`** and executes deep random circuits ($L = 1 \dots 16$) **without resetting the TLS between gates**:
 
 | Circuit Depth $L$ | Naive Survival $F(L)$ | Dark Forest $F(L)$ | Dark Forest EPG |
 |---:|---:|---:|---:|
@@ -55,55 +66,58 @@ Running `cargo run --release --bin randomized_benchmarking_tls` trains a single 
 | 2 | 0.5414 | **0.9816** | **0.93%** |
 | 4 | 0.5480 | **0.9636** | **0.94%** |
 | 8 | 0.4592 | **0.9174** | **1.12%** |
-| 12 | 0.5715 | **0.9037** | **0.88%** |
 | 16 | 0.5261 | **0.8623** | **1.00%** |
+
+### 4. Deterministic AI / LLM Runtime (Still 100% Intact)
+- Trains a 12-layer GPT-2 end-to-end on an 8 GB laptop GPU in a `< 12 MB` Rust + CUDA binary with **zero per-step `cudaMalloc`/`cudaFree`**.
+- Custom warp-parallel online-softmax fused attention reaches sequence length **131,072 in 1.5 GB** in isolation.
 
 ---
 
-## Quick Start
+## Try It in 60 Seconds
 
 ```bash
-# 1. Run the 22-test quantum + AI autograd verification suite
+# 1. Verify all 22 Quantum + AI autograd & finite-difference tests
 cargo test --release -p darkforest-core --test quantum_autograd_test
 
-# 2. Non-Markovian Randomized Benchmarking (Universal 4-gate compiler, 20.7 µs/gate)
+# 2. Non-Markovian Randomized Benchmarking (Universal 4-gate neural compiler, 20.7 µs/gate)
 cargo run --release -p darkforest-core --bin randomized_benchmarking_tls
 
 # 3. End-to-End Autonomous QPU Stabilizer (raw noisy shots -> decoupled gate in ~30 µs)
 cargo run --release -p darkforest-core --bin autonomous_qpu_stabilizer
 
-# 4. Zero-Shot Neural Quantum Controller & Physics-Constrained Neural Lindbladian
-cargo run --release -p darkforest-core --bin neural_quantum_controller
-
-# 2. Closed-loop Non-Markovian hidden-TLS discovery & autonomous pulse decoupling
+# 4. Closed-loop Hidden-TLS Discovery & Decoupling (63.3x error reduction)
 cargo run --release -p darkforest-core --bin discover_hidden_tls
 
-# 3. Single-qubit, 2-qubit ZZ-crosstalk, finite-shot SPAM, and Noisy GRAPE demos
-cargo run --release -p darkforest-core --bin learn_quantum_hardware
-
-# 4. Full-process gates under cryogenic distortion, 2/3/4-body scaling, & Qiskit JSON I/O
-cargo run --release -p darkforest-core --bin bench_quantum_scaling
-
-# 5. Head-to-head benchmark vs. PyTorch complex128 autograd
+# 5. Benchmark Dark Forest vs. PyTorch complex128 autograd
 python benchmark/bench_quantum_vs_pytorch.py
 
-# 6. CLI: synthesize a pre-distorted TLS-decoupled gate pulse (JSON output)
-cargo run --release -p darkforest-core --bin darkforest_cli -- synthesize-gate --gate H --distortion 0.45
+# 6. Connect to IBM Quantum (or test offline with --mock)
+python scripts/ibm_quantum_bridge.py --mock --shots 4000 --gate X
 ```
 
 ---
 
-## Architecture (`darkforest_core::quantum`)
+## Repository Map
 
-- `complex.rs` — `ComplexValue`, exact Wirtinger derivatives ($\partial L/\partial Z$, $\partial L/\partial \bar{Z}$), Hermitian & PSD density-matrix projections
-- `adjoint.rs` — O(1)-graph `f64` Heisenberg-picture adjoint solvers (static, driven, and Rayon-parallel batched)
-- `non_markovian.rs` — Differentiable `partial_trace_env` / `partial_trace_sys` and exact BLP non-Markovianity witness
-- `process.rs` — Exact 1-qubit Bowdrey 6-state & 2-qubit Pauli-basis Haar-averaged gate fidelity (`X`, `Y`, `Z`, `H`, `SX`, `CZ`, `CNOT`, `iSWAP`)
-- `distortion.rs` — Differentiable causal FIR & 1-pole exponential cryogenic line filters
-- `measurement.rs` — Differentiable asymmetric SPAM/readout confusion matrices & finite-shot NLL
-- `experiment_design.rs` — Classical Fisher Information Matrix (FIM) & D-optimal active experiment selection
-- `hardware_io.rs` — Qiskit/IBM-compatible JSON shot-dataset ingestion & calibration export (also exposed in `darkforest-py`)
-- `docs/QUANTUM_PAPER.md` — Technical paper with full derivations and empirical tables
+| Path | What's Inside |
+|---|---|
+| `darkforest-core/src/quantum/` | Complex/Wirtinger autograd, `f64` Heisenberg adjoints, partial trace & BLP witness, Bowdrey 1Q & Pauli-basis 2Q fidelity, cryogenic FIR distortion, SPAM readout, FIM active experiment design, `NeuralQuantumController`, `AutonomousQPUStabilizer`, `UniversalGateCompiler` |
+| `darkforest-core/src/{autograd,tensor,nn,engine}` | Deterministic Rust autograd engine, `AdamW`/`SGD`, `StaticGPT2`, LoRA, paged KV-cache |
+| `darkforest-cuda/` | Custom CUDA kernels (fused attention, matmul, layernorm, quantization) |
+| `darkforest-py/` | PyO3 Python bindings (`learn_quantum_hardware_json`, `synthesize_decoupling_gate_json`, `PyTensor`, `PyEngine`) |
+| `scripts/ibm_quantum_bridge.py` | Ready-to-run Qiskit Runtime `SamplerV2` bridge for real IBM Quantum QPUs |
+| `docs/QUANTUM_PAPER.md` | Mathematical derivations (Heisenberg RK4 adjoint, partial trace VJP, Bowdrey/Pauli fidelity) & full empirical tables |
+
+---
+
+## Contributing
+
+We welcome Rust systems engineers, ML researchers, and quantum physicists! See [CONTRIBUTING.md](CONTRIBUTING.md) for high-impact open issues, including:
+- **CUDA batched `f64`/`f32` Lindblad adjoint kernels** for 5–7 qubit chip patches
+- **Real IBM Quantum / IQM hardware datasets** demonstrating live BLP backflow and neural pulse decoupling
+- **2-qubit Universal Neural Compiler** (`CZ` / `CNOT` / `iSWAP` under spectator TLS + $ZZ$ crosstalk)
+- **bf16 / mixed-precision & tensor-core attention** for the `StaticGPT2` AI runtime
 
 ---
 

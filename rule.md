@@ -1,7 +1,7 @@
 # Dark-Forest Project Rules
 
 ## Project Overview
-**Dark-Forest** is a Rust autograd engine for learning the physics of noisy quantum hardware (cloned from `https://github.com/hallow-mk3/Dark-Forest`). Built on a deterministic Rust tensor/autograd core with optional CUDA acceleration, it provides complex-valued tensors with Wirtinger automatic differentiation, density-matrix evolution, differentiable Lindblad master equations, and CPTP Kraus channel learning for quantum hardware characterization and noise tomography.
+**Dark-Forest** is a compiled Rust & CUDA autograd engine uniting **AI training** and **noisy quantum hardware physics** (cloned from `https://github.com/hallow-mk3/Dark-Forest`). Built on a deterministic, zero-surprise Rust tensor/autograd core with optional CUDA acceleration, it powers both static-graph AI/LLM runtimes (`StaticGPT2`, fused attention) and hybrid AI × Quantum Physics (`ComplexValue` Wirtinger autograd, `f64` Heisenberg-picture adjoint Lindblad solvers, hidden-TLS discovery, and microsecond neural quantum pulse compilers).
 
 ---
 
