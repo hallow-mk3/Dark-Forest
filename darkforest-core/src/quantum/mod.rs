@@ -18,6 +18,7 @@ pub mod expm;
 pub mod hardware_io;
 pub mod lindblad;
 pub mod measurement;
+pub mod neural_2q;
 pub mod neural_quantum;
 pub mod non_markovian;
 pub mod observables;
@@ -54,6 +55,7 @@ pub use measurement::{
     diagonal_probabilities, measure_basis_probabilities, sample_shots, shot_nll_loss,
     MeasurementBasis, ReadoutConfusionModel, SingleQubitReadoutModel,
 };
+pub use neural_2q::{Neural2QCompilerCheckpoint, Neural2QGateCompiler};
 pub use neural_quantum::{
     select_scalar, tanh_val, NeuralQuantumController, NeuralQuantumPhysics, QuantumMLP,
     QuantumMLPSnapshot,

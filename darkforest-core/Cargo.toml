@@ -34,6 +34,10 @@ name = "randomized_benchmarking_tls"
 path = "src/bin/randomized_benchmarking_tls.rs"
 
 [[bin]]
+name = "neural_2q_compiler"
+path = "src/bin/neural_2q_compiler.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

@@ -1673,3 +1673,141 @@ fn expm_unitary_and_frechet_adjoint_match_finite_differences_on_stiff_hamiltonia
     assert!((g.grad()[0] - num_g).abs() < 3e-3, "g: {} vs {num_g}", g.grad()[0]);
     assert!((w1.grad()[0] - num_w1).abs() < 3e-3, "w1: {} vs {num_w1}", w1.grad()[0]);
 }
+
+#[test]
+fn neural_2q_compiler_zero_shot_cz_under_unseen_crosstalk_and_tls() {
+    use darkforest_core::quantum::{
+        gate_cz, gate_process_infidelity_2q, lindblad_evolve_driven_adjoint_batch, pauli_basis_2q,
+        Neural2QGateCompiler,
+    };
+
+    let zii = pauli_string("ZII").unwrap();
+    let izi = pauli_string("IZI").unwrap();
+    let iiz = pauli_string("IIZ").unwrap();
+    let zzi = pauli_string("ZZI").unwrap();
+    let xy_q01 = pauli_string("XXI")
+        .unwrap()
+        .add(&pauli_string("YYI").unwrap())
+        .unwrap()
+        .scale_real(0.5)
+        .unwrap();
+    let tls_swap = pauli_string("IXX")
+        .unwrap()
+        .add(&pauli_string("IYY").unwrap())
+        .unwrap()
+        .scale_real(0.5)
+        .unwrap();
+    let sm_q0 = pauli_string("-II").unwrap();
+    let sm_q1 = pauli_string("I-I").unwrap();
+    let sm_tls = pauli_string("II-").unwrap();
+
+    let basis_se: Vec<ComplexValue> = pauli_basis_2q()
+        .into_iter()
+        .map(|p| p.kron(&state_zero()).unwrap())
+        .collect();
+    let target_u = gate_cz();
+    let (w0, w1, gq, gt) = (0.30f32, -0.25f32, 0.01f32, 0.08f32);
+    let slices = 8usize;
+    let dt = 0.14f32;
+
+    let train_grid = [
+        (0.05f32, 0.20f32, 0.30f32),
+        (0.25, 0.20, 0.30),
+        (0.05, 0.20, 0.55),
+        (0.25, 0.20, 0.55),
+    ];
+
+    let compiler = Neural2QGateCompiler::new(24, slices, 5.0, 77).unwrap();
+    let params = compiler.parameters();
+    let mut opt = AdamW::new(0.035, 0.9, 0.999, 1e-8, 0.0);
+
+    for _ in 0..45 {
+        opt.zero_grad(&params);
+        let mut total_loss: Option<Value> = None;
+        for &(j_zz, w_tls, g_tls) in &train_grid {
+            let (p_zz, p_xy, p_z0, p_z1) = compiler
+                .compile_cz(
+                    j_zz,
+                    w_tls,
+                    g_tls,
+                    zzi.clone(),
+                    xy_q01.clone(),
+                    zii.clone(),
+                    izi.clone(),
+                )
+                .unwrap();
+            let evolved_se = lindblad_evolve_driven_adjoint_batch(
+                &basis_se,
+                &[
+                    (scalar(w0), zii.clone()),
+                    (scalar(w1), izi.clone()),
+                    (scalar(j_zz), zzi.clone()),
+                    (scalar(w_tls), iiz.clone()),
+                    (scalar(g_tls), tls_swap.clone()),
+                ],
+                &[p_zz, p_xy, p_z0, p_z1],
+                &[
+                    (scalar(gq), sm_q0.clone()),
+                    (scalar(gq), sm_q1.clone()),
+                    (scalar(gt), sm_tls.clone()),
+                ],
+                dt,
+                slices,
+                1,
+            )
+            .unwrap();
+            let evolved_2q: Vec<ComplexValue> = evolved_se
+                .iter()
+                .map(|r| partial_trace_env(r, 4, 2).unwrap())
+                .collect();
+            let infid = gate_process_infidelity_2q(&evolved_2q, &target_u).unwrap();
+            total_loss = Some(match total_loss {
+                None => infid,
+                Some(acc) => acc.add(&infid).unwrap(),
+            });
+        }
+        let loss = total_loss
+            .unwrap()
+            .scale(1.0 / (train_grid.len() as f32))
+            .unwrap();
+        loss.backward();
+        opt.step(&params, Some(5.0));
+    }
+
+    // Reload via JSON and verify zero-shot 2Q CZ fidelity on unseen (J_ZZ=0.15, g_TLS=0.42)
+    let restored = Neural2QGateCompiler::from_json(&compiler.to_json().unwrap()).unwrap();
+    let fid = no_grad(|| {
+        let (p_zz, p_xy, p_z0, p_z1) = restored
+            .compile_cz(0.15, 0.20, 0.42, zzi.clone(), xy_q01, zii.clone(), izi.clone())
+            .unwrap();
+        let evolved_se = lindblad_evolve_driven_adjoint_batch(
+            &basis_se,
+            &[
+                (scalar(w0), zii),
+                (scalar(w1), izi),
+                (scalar(0.15), zzi),
+                (scalar(0.20), iiz),
+                (scalar(0.42), tls_swap),
+            ],
+            &[p_zz, p_xy, p_z0, p_z1],
+            &[(scalar(gq), sm_q0), (scalar(gq), sm_q1), (scalar(gt), sm_tls)],
+            dt,
+            slices,
+            1,
+        )
+        .unwrap();
+        let evolved_2q: Vec<ComplexValue> = evolved_se
+            .iter()
+            .map(|r| partial_trace_env(r, 4, 2).unwrap())
+            .collect();
+        1.0 - gate_process_infidelity_2q(&evolved_2q, &target_u)
+            .unwrap()
+            .tensor()
+            .get(0)
+    });
+
+    assert!(
+        fid > 0.94,
+        "expected zero-shot 2Q CZ Haar F_avg > 0.94 on unseen crosstalk+TLS, got {fid}"
+    );
+}
