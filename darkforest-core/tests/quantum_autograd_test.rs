@@ -1590,3 +1590,86 @@ fn universal_compiler_beats_naive_in_non_markovian_rb() {
         "expected Neural Universal Compiler depth-8 RB ({neural_avg:.4}) >> Naive ({naive_avg:.4})"
     );
 }
+
+#[test]
+fn expm_unitary_and_frechet_adjoint_match_finite_differences_on_stiff_hamiltonian() {
+    use darkforest_core::quantum::{unitary_evolve_expm_adjoint, unitary_from_hamiltonian};
+
+    // Stiff 2-qubit Hamiltonian with large coupling & dt=2.5 (where single-step RK4 explodes)
+    let zi = pauli_string("ZI").unwrap();
+    let xx = pauli_string("XX").unwrap();
+    let iz = pauli_string("IZ").unwrap();
+    let obs = pauli_string("YI").unwrap();
+    let rho0 = state_plus().kron(&state_one()).unwrap();
+
+    let (w0_v, g_v, w1_v) = (3.4f32, 4.2f32, -2.7f32);
+    let dt = 2.5f32;
+
+    // 1. Check strict unitarity U† U == I
+    let h = PauliHamiltonian::new(vec![
+        (scalar(w0_v), zi.clone()),
+        (scalar(g_v), xx.clone()),
+        (scalar(w1_v), iz.clone()),
+    ])
+    .build()
+    .unwrap();
+    let u = unitary_from_hamiltonian(&h, dt).unwrap();
+    let err_u = u
+        .dagger()
+        .unwrap()
+        .matmul(&u)
+        .unwrap()
+        .sub(&ComplexValue::eye(4))
+        .unwrap()
+        .frobenius_norm_sq()
+        .unwrap()
+        .tensor()
+        .get(0);
+    assert!(err_u < 1e-10, "expm must be strictly unitary, err={err_u}");
+
+    // 2. Check Fréchet adjoint gradients against central finite differences
+    let eval = |w0: f32, g: f32, w1: f32| -> f32 {
+        no_grad(|| {
+            let rho_t = unitary_evolve_expm_adjoint(
+                &rho0,
+                &[
+                    (scalar(w0), zi.clone()),
+                    (scalar(g), xx.clone()),
+                    (scalar(w1), iz.clone()),
+                ],
+                dt,
+            )
+            .unwrap();
+            rho_t.expectation(&obs).unwrap().tensor().get(0)
+        })
+    };
+
+    let w0 = scalar(w0_v);
+    let g = scalar(g_v);
+    let w1 = scalar(w1_v);
+    let rho_t = unitary_evolve_expm_adjoint(
+        &rho0,
+        &[
+            (w0.clone(), zi.clone()),
+            (g.clone(), xx.clone()),
+            (w1.clone(), iz.clone()),
+        ],
+        dt,
+    )
+    .unwrap();
+    // Exact purity preservation Tr(ρ^2) == 1.0
+    let purity = rho_t.purity().unwrap().tensor().get(0);
+    assert!((purity - 1.0).abs() < 1e-5, "unitary expm must preserve purity, got {purity}");
+
+    let loss = rho_t.expectation(&obs).unwrap();
+    loss.backward();
+
+    let eps = 1e-3f32;
+    let num_w0 = (eval(w0_v + eps, g_v, w1_v) - eval(w0_v - eps, g_v, w1_v)) / (2.0 * eps);
+    let num_g = (eval(w0_v, g_v + eps, w1_v) - eval(w0_v, g_v - eps, w1_v)) / (2.0 * eps);
+    let num_w1 = (eval(w0_v, g_v, w1_v + eps) - eval(w0_v, g_v, w1_v - eps)) / (2.0 * eps);
+
+    assert!((w0.grad()[0] - num_w0).abs() < 3e-3, "w0: {} vs {num_w0}", w0.grad()[0]);
+    assert!((g.grad()[0] - num_g).abs() < 3e-3, "g: {} vs {num_g}", g.grad()[0]);
+    assert!((w1.grad()[0] - num_w1).abs() < 3e-3, "w1: {} vs {num_w1}", w1.grad()[0]);
+}

@@ -14,6 +14,7 @@ pub mod channel;
 pub mod complex;
 pub mod distortion;
 pub mod experiment_design;
+pub mod expm;
 pub mod hardware_io;
 pub mod lindblad;
 pub mod measurement;
@@ -40,6 +41,7 @@ pub use experiment_design::{
     fim_add, fim_log_det, fim_trace, fisher_information_matrix, select_next_optimal_experiment,
     CandidateExperiment,
 };
+pub use expm::{unitary_evolve_expm_adjoint, unitary_from_hamiltonian};
 pub use hardware_io::{
     learn_hardware_physics_from_dataset, synthesize_2q_entangling_gate,
     synthesize_non_markovian_gate, DiscoveredPhysicsReport, HardwareDataset, ShotRecord,
