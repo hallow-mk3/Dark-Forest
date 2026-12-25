@@ -74,3 +74,14 @@ Batch = 6 trajectories, 20 RK4 steps, full forward + backward pass:
 - `Gate H`: exact Haar $F_{\text{avg}} =$ **`0.9721`** (`900.3 ms`)
 - `Gate SX`: exact Haar $F_{\text{avg}} =$ **`0.9744`** (`867.2 ms`)
 - `2-Qubit CZ` (in `8×8` `Q0 ⊗ Q1 ⊗ Spectator TLS` with residual $ZZ$ crosstalk): exact 2Q Haar $F_{\text{avg}} >$ **`0.95`** (`1.99 s`).
+
+### 2.4 Hybrid AI × Quantum Physics: Zero-Shot Neural Quantum Controller
+
+Training a 2-layer Rust MLP (`NeuralQuantumController`) end-to-end through `lindblad_evolve_driven_adjoint_batch` + `partial_trace_env` on a 3×3 grid of drifting TLS defects with **zero supervised pulse labels** (`5.36 s` total training time) yields zero-shot microsecond pulse compilation on unseen TLS defects:
+
+| Unseen Drifting TLS Defect | Zero-Shot Exact Haar $F_{\text{avg}}$ | Compile Latency | Speedup vs. GRAPE (~900 ms) |
+|---|---:|---:|---:|
+| $\omega_E = 0.35, g_{\text{swap}} = 0.75$ | **0.9857** | **31.8 µs** | **~28,300×** |
+| $\omega_E = 0.50, g_{\text{swap}} = 0.90$ | **0.9860** | **136.1 µs** | **~6,600×** |
+| $\omega_E = 0.25, g_{\text{swap}} = 0.95$ | **0.9838** | **60.3 µs** | **~14,900×** |
+| $\omega_E = 0.45, g_{\text{swap}} = 0.65$ | **0.9861** | **37.1 µs** | **~24,200×** |

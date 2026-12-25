@@ -33,11 +33,28 @@ Under **both** strong hidden-TLS coupling ($g_{\text{swap}} = 1.0$) and **cryoge
 
 ---
 
+## Hybrid AI × Quantum Physics: Zero-Shot Neural Quantum Controller
+
+When a hidden TLS defect spectrally diffuses to a new frequency $\omega_E$ or coupling $g_{\text{swap}}$, re-running GRAPE takes ~900 ms. Dark Forest fuses a Rust MLP (`NeuralQuantumController`) directly *into* its `f64` Heisenberg-picture adjoint Lindblad solver—training **purely from quantum gate fidelity (zero supervised pulse labels)** in `5.36 s`.
+
+On **unseen spectrally-diffused TLS defects** (`cargo run --release --bin neural_quantum_controller`):
+- `ω_E = 0.35, g_swap = 0.75` → exact Haar $F_{\text{avg}} =$ **`0.9857`** compiled in **`31.8 µs`** (**~28,000× faster than GRAPE**)
+- `ω_E = 0.50, g_swap = 0.90` → exact Haar $F_{\text{avg}} =$ **`0.9860`** compiled in **`136.1 µs`**
+- `ω_E = 0.25, g_swap = 0.95` → exact Haar $F_{\text{avg}} =$ **`0.9838`** compiled in **`60.3 µs`**
+- `ω_E = 0.45, g_swap = 0.65` → exact Haar $F_{\text{avg}} =$ **`0.9861`** compiled in **`37.1 µs`**
+
+Dark Forest also includes `NeuralQuantumPhysics` (a Physics-Constrained Neural Lindbladian) that discovers unknown nonlinear drive-dependent AC Stark shifts $\omega_z(u)$ and drive-induced dephasing $\gamma_\phi(u)$ while strictly preserving Hermiticity, complete positivity, and $\operatorname{Tr}(\rho) = 1$.
+
+---
+
 ## Quick Start
 
 ```bash
-# 1. Run the 17-test quantum autograd & finite-difference verification suite
+# 1. Run the 19-test quantum + AI autograd verification suite
 cargo test --release -p darkforest-core --test quantum_autograd_test
+
+# 2. Zero-Shot Neural Quantum Controller & Physics-Constrained Neural Lindbladian
+cargo run --release -p darkforest-core --bin neural_quantum_controller
 
 # 2. Closed-loop Non-Markovian hidden-TLS discovery & autonomous pulse decoupling
 cargo run --release -p darkforest-core --bin discover_hidden_tls

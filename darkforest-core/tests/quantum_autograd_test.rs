@@ -1002,3 +1002,209 @@ fn fisher_active_experiment_design_outperforms_naive_probing() {
         "expected active D-optimal log-det ({active_log_det:.3}) >> naive ({naive_log_det:.3})"
     );
 }
+
+#[test]
+fn neural_quantum_controller_zero_shot_generalizes_to_unseen_tls() {
+    use darkforest_core::quantum::{
+        cardinal_states_1q, gate_process_infidelity_1q, gate_x,
+        lindblad_evolve_driven_adjoint_batch, NeuralQuantumController,
+    };
+
+    let zi = pauli_string("ZI").unwrap();
+    let iz = pauli_string("IZ").unwrap();
+    let swap_op = pauli_string("XX")
+        .unwrap()
+        .add(&pauli_string("YY").unwrap())
+        .unwrap()
+        .scale_real(0.5)
+        .unwrap();
+    let sm_i = pauli_string("-I").unwrap();
+    let i_sm = pauli_string("I-").unwrap();
+    let xi = pauli_string("XI").unwrap();
+    let yi = pauli_string("YI").unwrap();
+
+    let cardinal_se: Vec<ComplexValue> = cardinal_states_1q()
+        .into_iter()
+        .map(|r| r.kron(&state_zero()).unwrap())
+        .collect();
+    let target_u = gate_x();
+    let slices = 10usize;
+    let dt = 0.12f32;
+
+    // Training distribution of drifting TLS defects (ws, we, g_swap)
+    let train_configs = [
+        (0.30f32, 0.20f32, 0.60f32),
+        (0.30, 0.60, 0.60),
+        (0.30, 0.20, 1.00),
+        (0.30, 0.60, 1.00),
+    ];
+
+    let controller = NeuralQuantumController::new(3, 24, slices, 5.0, 42).unwrap();
+    let params = controller.parameters();
+    let mut opt = AdamW::new(0.03, 0.9, 0.999, 1e-8, 0.0);
+
+    // Self-supervised physics-only training (zero ground-truth pulse labels!)
+    for _ in 0..55 {
+        opt.zero_grad(&params);
+        let mut total_loss: Option<Value> = None;
+        for &(ws, we, g_swap) in &train_configs {
+            let (px, py, pz) = controller
+                .predict_pulses(&[ws, we, g_swap], xi.clone(), yi.clone(), zi.clone())
+                .unwrap();
+            let evolved_se = lindblad_evolve_driven_adjoint_batch(
+                &cardinal_se,
+                &[
+                    (scalar(ws), zi.clone()),
+                    (scalar(we), iz.clone()),
+                    (scalar(g_swap), swap_op.clone()),
+                ],
+                &[px, py, pz],
+                &[(scalar(0.02), sm_i.clone()), (scalar(0.10), i_sm.clone())],
+                dt,
+                slices,
+                2,
+            )
+            .unwrap();
+            let evolved_s: Vec<ComplexValue> = evolved_se
+                .iter()
+                .map(|r| partial_trace_env(r, 2, 2).unwrap())
+                .collect();
+            let infid = gate_process_infidelity_1q(&evolved_s, &target_u).unwrap();
+            total_loss = Some(match total_loss {
+                None => infid,
+                Some(acc) => acc.add(&infid).unwrap(),
+            });
+        }
+        let loss = total_loss
+            .unwrap()
+            .scale(1.0 / (train_configs.len() as f32))
+            .unwrap();
+        loss.backward();
+        opt.step(&params, Some(5.0));
+    }
+
+    // Zero-shot generalization on an UNSEEN drifting TLS defect (we=0.40, g_swap=0.80)
+    let unseen_fid = no_grad(|| {
+        let (ws, we, g_swap) = (0.30f32, 0.40f32, 0.80f32);
+        let (px, py, pz) = controller
+            .predict_pulses(&[ws, we, g_swap], xi.clone(), yi.clone(), zi.clone())
+            .unwrap();
+        let evolved_se = lindblad_evolve_driven_adjoint_batch(
+            &cardinal_se,
+            &[
+                (scalar(ws), zi.clone()),
+                (scalar(we), iz.clone()),
+                (scalar(g_swap), swap_op.clone()),
+            ],
+            &[px, py, pz],
+            &[(scalar(0.02), sm_i.clone()), (scalar(0.10), i_sm.clone())],
+            dt,
+            slices,
+            2,
+        )
+        .unwrap();
+        let evolved_s: Vec<ComplexValue> = evolved_se
+            .iter()
+            .map(|r| partial_trace_env(r, 2, 2).unwrap())
+            .collect();
+        1.0 - gate_process_infidelity_1q(&evolved_s, &target_u)
+            .unwrap()
+            .tensor()
+            .get(0)
+    });
+
+    assert!(
+        unseen_fid > 0.93,
+        "expected zero-shot unseen TLS Haar F_avg > 0.93, got {unseen_fid}"
+    );
+}
+
+#[test]
+fn neural_quantum_physics_learns_nonlinear_ac_stark_and_heating() {
+    use darkforest_core::quantum::NeuralQuantumPhysics;
+
+    // Unknown nonlinear hardware physics as a function of drive amplitude u:
+    //   AC Stark shift:     ω_z(u) = 0.25 + 0.55 * u^2
+    //   Drive heating/deph: γ_φ(u) = 0.06 + 0.22 * u^2
+    let true_wz = |u: f32| 0.25 + 0.55 * u * u;
+    let true_gp = |u: f32| 0.06 + 0.22 * u * u;
+
+    let train_drives = [0.0f32, 0.4, 0.8, 1.2, 1.5];
+    let obs = [pauli_x(), pauli_y(), pauli_z()];
+    let dt = 0.1f32;
+    let steps = 8usize;
+
+    let targets: Vec<Vec<f32>> = no_grad(|| {
+        train_drives
+            .iter()
+            .map(|&u| {
+                let rho_t = lindblad_evolve_adjoint(
+                    &state_plus(),
+                    &[(scalar(true_wz(u)), pauli_z())],
+                    &[(scalar(true_gp(u)), pauli_z())],
+                    dt,
+                    steps,
+                )
+                .unwrap();
+                obs.iter()
+                    .map(|o| rho_t.expectation(o).unwrap().tensor().get(0))
+                    .collect()
+            })
+            .collect()
+    });
+
+    let model = NeuralQuantumPhysics::new(1, 16, 1, 1, 99).unwrap();
+    let params = model.parameters();
+    let mut opt = AdamW::new(0.04, 0.9, 0.999, 1e-8, 0.0);
+
+    for _ in 0..90 {
+        opt.zero_grad(&params);
+        let mut preds = Vec::new();
+        let mut flat_targets = Vec::new();
+        for (i, &u) in train_drives.iter().enumerate() {
+            let (h_c, rates) = model.predict_generators(&[u]).unwrap();
+            let rho_t = lindblad_evolve_adjoint(
+                &state_plus(),
+                &[(h_c[0].clone(), pauli_z())],
+                &[(rates[0].clone(), pauli_z())],
+                dt,
+                steps,
+            )
+            .unwrap();
+            for (oi, o) in obs.iter().enumerate() {
+                preds.push(rho_t.expectation(o).unwrap());
+                flat_targets.push(targets[i][oi]);
+            }
+        }
+        let loss = expectation_mse_loss(&preds, &flat_targets).unwrap();
+        loss.backward();
+        opt.step(&params, Some(5.0));
+    }
+
+    // Evaluate on UNSEEN intermediate drive u = 1.0
+    let (pred_wz, pred_gp, trace_val) = no_grad(|| {
+        let (h_c, rates) = model.predict_generators(&[1.0]).unwrap();
+        let rho_t = lindblad_evolve_adjoint(
+            &state_plus(),
+            &[(h_c[0].clone(), pauli_z())],
+            &[(rates[0].clone(), pauli_z())],
+            dt,
+            steps,
+        )
+        .unwrap();
+        let tr = rho_t.trace_real().unwrap().tensor().get(0);
+        (h_c[0].tensor().get(0), rates[0].tensor().get(0), tr)
+    });
+
+    assert!((trace_val - 1.0).abs() < 1e-5, "must strictly preserve Tr(ρ)=1, got {trace_val}");
+    assert!(
+        (pred_wz - true_wz(1.0)).abs() < 0.08,
+        "AC Stark shift at u=1.0: pred={pred_wz:.4} true={:.4}",
+        true_wz(1.0)
+    );
+    assert!(
+        (pred_gp - true_gp(1.0)).abs() < 0.06,
+        "Drive dephasing at u=1.0: pred={pred_gp:.4} true={:.4}",
+        true_gp(1.0)
+    );
+}

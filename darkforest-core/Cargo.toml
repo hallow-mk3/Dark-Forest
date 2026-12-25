@@ -22,6 +22,10 @@ name = "bench_quantum_scaling"
 path = "src/bin/bench_quantum_scaling.rs"
 
 [[bin]]
+name = "neural_quantum_controller"
+path = "src/bin/neural_quantum_controller.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

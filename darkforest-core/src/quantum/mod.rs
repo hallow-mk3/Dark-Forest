@@ -16,6 +16,7 @@ pub mod experiment_design;
 pub mod hardware_io;
 pub mod lindblad;
 pub mod measurement;
+pub mod neural_quantum;
 pub mod non_markovian;
 pub mod observables;
 pub mod ops;
@@ -47,6 +48,9 @@ pub use lindblad::{
 pub use measurement::{
     diagonal_probabilities, measure_basis_probabilities, sample_shots, shot_nll_loss,
     MeasurementBasis, ReadoutConfusionModel, SingleQubitReadoutModel,
+};
+pub use neural_quantum::{
+    select_scalar, tanh_val, NeuralQuantumController, NeuralQuantumPhysics, QuantumMLP,
 };
 pub use non_markovian::{
     blp_non_markovianity, partial_trace_env, partial_trace_sys, trace_distance_qubit,
