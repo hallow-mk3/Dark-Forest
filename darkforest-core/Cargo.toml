@@ -26,6 +26,10 @@ name = "neural_quantum_controller"
 path = "src/bin/neural_quantum_controller.rs"
 
 [[bin]]
+name = "autonomous_qpu_stabilizer"
+path = "src/bin/autonomous_qpu_stabilizer.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

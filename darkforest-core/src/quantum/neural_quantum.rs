@@ -27,6 +27,7 @@ use crate::quantum::pulse::ControlPulse;
 use crate::quantum::ComplexValue;
 use crate::tensor::Tensor;
 use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 
 /// Differentiable elementwise `tanh(x)` activation for smooth bounded control outputs.
 pub fn tanh_val(x: &Value) -> Result<Value> {
@@ -127,6 +128,18 @@ fn deterministic_weights(rows: usize, cols: usize, scale: f32, seed: u64) -> Vec
     out
 }
 
+/// Serializable snapshot of `QuantumMLP` weights for zero-dependency deployment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuantumMLPSnapshot {
+    pub in_dim: usize,
+    pub hidden_dim: usize,
+    pub out_dim: usize,
+    pub w1: Vec<f32>,
+    pub b1: Vec<f32>,
+    pub w2: Vec<f32>,
+    pub b2: Vec<f32>,
+}
+
 /// Compact 2-layer MLP (`in -> hidden -> out`) built natively on Dark Forest's
 /// `Value` autograd graph.
 #[derive(Clone)]
@@ -141,6 +154,29 @@ pub struct QuantumMLP {
 }
 
 impl QuantumMLP {
+    pub fn snapshot(&self) -> QuantumMLPSnapshot {
+        QuantumMLPSnapshot {
+            in_dim: self.in_dim,
+            hidden_dim: self.hidden_dim,
+            out_dim: self.out_dim,
+            w1: self.w1.tensor().to_vec(),
+            b1: self.b1.tensor().to_vec(),
+            w2: self.w2.tensor().to_vec(),
+            b2: self.b2.tensor().to_vec(),
+        }
+    }
+
+    pub fn from_snapshot(snap: &QuantumMLPSnapshot) -> Result<Self> {
+        Ok(Self {
+            w1: Value::leaf(Tensor::from_vec(snap.w1.clone(), vec![snap.in_dim, snap.hidden_dim])?),
+            b1: Value::leaf(Tensor::from_vec(snap.b1.clone(), vec![1, snap.hidden_dim])?),
+            w2: Value::leaf(Tensor::from_vec(snap.w2.clone(), vec![snap.hidden_dim, snap.out_dim])?),
+            b2: Value::leaf(Tensor::from_vec(snap.b2.clone(), vec![1, snap.out_dim])?),
+            in_dim: snap.in_dim,
+            hidden_dim: snap.hidden_dim,
+            out_dim: snap.out_dim,
+        })
+    }
     pub fn new(in_dim: usize, hidden_dim: usize, out_dim: usize, seed: u64) -> Result<Self> {
         let s1 = (1.0 / (in_dim as f32)).sqrt();
         let s2 = (0.25 / (hidden_dim as f32)).sqrt();

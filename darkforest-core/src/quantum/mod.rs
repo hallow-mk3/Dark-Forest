@@ -9,6 +9,7 @@
 //! finite-shot NLL, CPTP Kraus channels, and JSON hardware dataset I/O.
 
 pub mod adjoint;
+pub mod autonomous_qpu;
 pub mod channel;
 pub mod complex;
 pub mod distortion;
@@ -28,6 +29,7 @@ pub use adjoint::{
     lindblad_evolve_adjoint, lindblad_evolve_adjoint_batch, lindblad_evolve_driven_adjoint,
     lindblad_evolve_driven_adjoint_batch,
 };
+pub use autonomous_qpu::{AutonomousQPUStabilizer, StabilizerCheckpoint};
 pub use channel::{
     amplitude_damping_kraus, apply_kraus, cptp_penalty, depolarizing_kraus, phase_damping_kraus,
 };
@@ -51,6 +53,7 @@ pub use measurement::{
 };
 pub use neural_quantum::{
     select_scalar, tanh_val, NeuralQuantumController, NeuralQuantumPhysics, QuantumMLP,
+    QuantumMLPSnapshot,
 };
 pub use non_markovian::{
     blp_non_markovianity, partial_trace_env, partial_trace_sys, trace_distance_qubit,

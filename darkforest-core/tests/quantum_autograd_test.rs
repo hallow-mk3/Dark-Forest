@@ -1208,3 +1208,262 @@ fn neural_quantum_physics_learns_nonlinear_ac_stark_and_heating() {
         true_gp(1.0)
     );
 }
+
+#[test]
+fn autonomous_qpu_stabilizer_checkpoint_roundtrip_and_end_to_end_grad() {
+    use darkforest_core::quantum::{
+        cardinal_states_1q, gate_process_infidelity_1q, gate_x,
+        lindblad_evolve_driven_adjoint_batch, AutonomousQPUStabilizer,
+    };
+
+    let stab = AutonomousQPUStabilizer::new(12, 16, 16, 6, 4.0, 7).unwrap();
+    let json = stab.to_json().unwrap();
+    let restored = AutonomousQPUStabilizer::from_json(&json).unwrap();
+
+    let obs = vec![0.1f32; 12];
+    let xi = pauli_string("XI").unwrap();
+    let yi = pauli_string("YI").unwrap();
+    let zi = pauli_string("ZI").unwrap();
+    let iz = pauli_string("IZ").unwrap();
+    let swap_op = pauli_string("XX")
+        .unwrap()
+        .add(&pauli_string("YY").unwrap())
+        .unwrap()
+        .scale_real(0.5)
+        .unwrap();
+    let i_sm = pauli_string("I-").unwrap();
+
+    let (t1, (px1, _, _)) = stab
+        .stabilize_from_measurements(0.3, &obs, xi.clone(), yi.clone(), zi.clone())
+        .unwrap();
+    let (t2, (px2, _, _)) = restored
+        .stabilize_from_measurements(0.3, &obs, xi.clone(), yi.clone(), zi.clone())
+        .unwrap();
+    assert!((t1.tensor().get(0) - t2.tensor().get(0)).abs() < 1e-6);
+    assert!((px1.amplitudes[0].tensor().get(0) - px2.amplitudes[0].tensor().get(0)).abs() < 1e-6);
+
+    // Verify end-to-end physics gradient reaches Observer weights (w1)
+    let cardinal_se: Vec<ComplexValue> = cardinal_states_1q()
+        .into_iter()
+        .map(|r| r.kron(&state_zero()).unwrap())
+        .collect();
+    let (_tls_hat, (px, py, pz)) = restored
+        .stabilize_from_measurements(0.3, &obs, xi, yi, zi.clone())
+        .unwrap();
+    let evolved_se = lindblad_evolve_driven_adjoint_batch(
+        &cardinal_se,
+        &[
+            (scalar(0.3), zi),
+            (scalar(0.4), iz),
+            (scalar(0.8), swap_op),
+        ],
+        &[px, py, pz],
+        &[(scalar(0.1), i_sm)],
+        0.1,
+        6,
+        1,
+    )
+    .unwrap();
+    let evolved_s: Vec<ComplexValue> = evolved_se
+        .iter()
+        .map(|r| partial_trace_env(r, 2, 2).unwrap())
+        .collect();
+    let loss = gate_process_infidelity_1q(&evolved_s, &gate_x()).unwrap();
+    loss.backward();
+
+    let obs_grad_norm: f32 = restored
+        .observer
+        .w1
+        .grad()
+        .iter()
+        .map(|g| g * g)
+        .sum::<f32>()
+        .sqrt();
+    assert!(
+        obs_grad_norm.is_finite() && obs_grad_norm > 1e-6,
+        "expected nonzero finite gradient flowing through quantum physics into observer.w1, got {obs_grad_norm}"
+    );
+}
+
+#[test]
+fn autonomous_qpu_stabilizer_decouples_unseen_tls_from_noisy_shots() {
+    use darkforest_core::quantum::{
+        cardinal_states_1q, gate_process_infidelity_1q, gate_x,
+        lindblad_evolve_driven_adjoint_batch, AutonomousQPUStabilizer,
+    };
+
+    let zi = pauli_string("ZI").unwrap();
+    let iz = pauli_string("IZ").unwrap();
+    let swap_op = pauli_string("XX")
+        .unwrap()
+        .add(&pauli_string("YY").unwrap())
+        .unwrap()
+        .scale_real(0.5)
+        .unwrap();
+    let sm_i = pauli_string("-I").unwrap();
+    let i_sm = pauli_string("I-").unwrap();
+    let xi = pauli_string("XI").unwrap();
+    let yi = pauli_string("YI").unwrap();
+
+    let probe_times = [4usize, 8, 12, 16];
+    let probe_dt = 0.1f32;
+    let ws = 0.30f32;
+
+    // Helper: measure 12-number visible-qubit fingerprint [<X>,<Y>,<Z>] at 4 times from |+>
+    // Optional finite-shot noise (shots > 0) simulates real QPU bitstring sampling
+    let measure_fingerprint = |we: f32, g_swap: f32, shots: u32, mut seed: u64| -> Vec<f32> {
+        no_grad(|| {
+            let rho0 = state_plus().kron(&state_zero()).unwrap();
+            let mut feat = Vec::with_capacity(12);
+            for &steps in &probe_times {
+                let rho_se = lindblad_evolve_adjoint(
+                    &rho0,
+                    &[
+                        (scalar(ws), zi.clone()),
+                        (scalar(we), iz.clone()),
+                        (scalar(g_swap), swap_op.clone()),
+                    ],
+                    &[(scalar(0.02), sm_i.clone()), (scalar(0.10), i_sm.clone())],
+                    probe_dt,
+                    steps,
+                )
+                .unwrap();
+                let rho_s = partial_trace_env(&rho_se, 2, 2).unwrap();
+                for basis in [MeasurementBasis::X, MeasurementBasis::Y, MeasurementBasis::Z] {
+                    let probs = measure_basis_probabilities(&rho_s, basis)
+                        .unwrap()
+                        .tensor()
+                        .to_vec();
+                    let exp_val = if shots == 0 {
+                        probs[0] - probs[1]
+                    } else {
+                        seed += 1;
+                        let c = sample_shots(&probs, shots, seed);
+                        (c[0] as f32 - c[1] as f32) / (shots as f32)
+                    };
+                    feat.push(exp_val);
+                }
+            }
+            feat
+        })
+    };
+
+    // 3x3 training grid of drifting TLS defects
+    let mut train_data = Vec::new();
+    for &we in &[0.15f32, 0.40, 0.65] {
+        for &g_swap in &[0.50f32, 0.78, 1.05] {
+            let fp = measure_fingerprint(we, g_swap, 0, 0);
+            train_data.push((we, g_swap, fp));
+        }
+    }
+
+    let slices = 10usize;
+    let dt = 0.12f32;
+    let stab = AutonomousQPUStabilizer::new(12, 24, 24, slices, 5.0, 42).unwrap();
+
+    // Stage A: Pre-train Observer to invert visible-qubit revivals -> (ω_E, g_swap)
+    let obs_params = stab.observer_parameters();
+    let mut obs_opt = AdamW::new(0.03, 0.9, 0.999, 1e-8, 0.0);
+    for _ in 0..80 {
+        obs_opt.zero_grad(&obs_params);
+        let mut preds = Vec::new();
+        let mut tgts = Vec::new();
+        for (we, g_swap, fp) in &train_data {
+            let hat = stab.infer_hidden_tls(fp).unwrap();
+            preds.push(darkforest_core::quantum::select_scalar(&hat, 0).unwrap());
+            tgts.push(*we);
+            preds.push(darkforest_core::quantum::select_scalar(&hat, 1).unwrap());
+            tgts.push(*g_swap);
+        }
+        let loss = expectation_mse_loss(&preds, &tgts).unwrap();
+        loss.backward();
+        obs_opt.step(&obs_params, Some(5.0));
+    }
+
+    // Stage B: End-to-End Physics-in-the-Loop Joint Training (Observer + Controller)
+    let cardinal_se: Vec<ComplexValue> = cardinal_states_1q()
+        .into_iter()
+        .map(|r| r.kron(&state_zero()).unwrap())
+        .collect();
+    let target_u = gate_x();
+    let all_params = stab.all_parameters();
+    let mut joint_opt = AdamW::new(0.025, 0.9, 0.999, 1e-8, 0.0);
+
+    for _ in 0..55 {
+        joint_opt.zero_grad(&all_params);
+        let mut total_loss: Option<Value> = None;
+        for (we, g_swap, fp) in &train_data {
+            let (_hat, (px, py, pz)) = stab
+                .stabilize_from_measurements(ws, fp, xi.clone(), yi.clone(), zi.clone())
+                .unwrap();
+            let evolved_se = lindblad_evolve_driven_adjoint_batch(
+                &cardinal_se,
+                &[
+                    (scalar(ws), zi.clone()),
+                    (scalar(*we), iz.clone()),
+                    (scalar(*g_swap), swap_op.clone()),
+                ],
+                &[px, py, pz],
+                &[(scalar(0.02), sm_i.clone()), (scalar(0.10), i_sm.clone())],
+                dt,
+                slices,
+                2,
+            )
+            .unwrap();
+            let evolved_s: Vec<ComplexValue> = evolved_se
+                .iter()
+                .map(|r| partial_trace_env(r, 2, 2).unwrap())
+                .collect();
+            let infid = gate_process_infidelity_1q(&evolved_s, &target_u).unwrap();
+            total_loss = Some(match total_loss {
+                None => infid,
+                Some(acc) => acc.add(&infid).unwrap(),
+            });
+        }
+        let loss = total_loss
+            .unwrap()
+            .scale(1.0 / (train_data.len() as f32))
+            .unwrap();
+        loss.backward();
+        joint_opt.step(&all_params, Some(5.0));
+    }
+
+    // Deploy via JSON checkpoint and test on UNSEEN TLS with realistic 1,000-shot noise!
+    let deployed = AutonomousQPUStabilizer::from_json(&stab.to_json().unwrap()).unwrap();
+    let unseen_we = 0.48f32;
+    let unseen_g = 0.88f32;
+    let noisy_fp = measure_fingerprint(unseen_we, unseen_g, 1000, 999);
+
+    let fid = no_grad(|| {
+        let (_hat, (px, py, pz)) = deployed
+            .stabilize_from_measurements(ws, &noisy_fp, xi, yi, zi.clone())
+            .unwrap();
+        let evolved_se = lindblad_evolve_driven_adjoint_batch(
+            &cardinal_se,
+            &[
+                (scalar(ws), zi),
+                (scalar(unseen_we), iz),
+                (scalar(unseen_g), swap_op),
+            ],
+            &[px, py, pz],
+            &[(scalar(0.02), sm_i), (scalar(0.10), i_sm)],
+            dt,
+            slices,
+            2,
+        )
+        .unwrap();
+        let evolved_s: Vec<ComplexValue> = evolved_se
+            .iter()
+            .map(|r| partial_trace_env(r, 2, 2).unwrap())
+            .collect();
+        1.0 - gate_process_infidelity_1q(&evolved_s, &target_u)
+            .unwrap()
+            .tensor()
+            .get(0)
+    });
+
+    assert!(
+        fid > 0.96,
+        "expected autonomous noisy-shot unseen TLS Haar F_avg > 0.96, got {fid}"
+    );
+}
