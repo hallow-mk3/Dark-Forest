@@ -123,3 +123,105 @@ pub fn gate_process_infidelity_1q(
     let fid = average_gate_fidelity_1q(evolved_states, target_unitary)?;
     one_minus(&fid)
 }
+
+// ---------------------------------------------------------------------------
+// Exact 2-Qubit Process / Entanglement & Haar-Averaged Gate Fidelity
+// ---------------------------------------------------------------------------
+
+use crate::quantum::operators::pauli_string;
+
+/// The 16 two-qubit Pauli operators `{I, X, Y, Z}^{⊗2}` (each `[4, 4]`).
+pub fn pauli_basis_2q() -> Vec<ComplexValue> {
+    let letters = ['I', 'X', 'Y', 'Z'];
+    let mut ops = Vec::with_capacity(16);
+    for &a in &letters {
+        for &b in &letters {
+            let s: String = [a, b].iter().collect();
+            ops.push(pauli_string(&s).unwrap());
+        }
+    }
+    ops
+}
+
+/// Ideal 2-qubit `CZ` gate unitary: `diag(1, 1, 1, -1)`.
+pub fn gate_cz() -> ComplexValue {
+    let mut re = vec![0.0f32; 16];
+    re[0] = 1.0;
+    re[5] = 1.0;
+    re[10] = 1.0;
+    re[15] = -1.0;
+    ComplexValue::from_slices(re, vec![0.0; 16], vec![4, 4]).unwrap()
+}
+
+/// Ideal 2-qubit `CNOT` gate unitary (control = qubit 0, target = qubit 1).
+pub fn gate_cnot() -> ComplexValue {
+    let mut re = vec![0.0f32; 16];
+    re[0] = 1.0;  // |00> -> |00>
+    re[5] = 1.0;  // |01> -> |01>
+    re[11] = 1.0; // |10> -> |11>
+    re[14] = 1.0; // |11> -> |10>
+    ComplexValue::from_slices(re, vec![0.0; 16], vec![4, 4]).unwrap()
+}
+
+/// Ideal 2-qubit `iSWAP` gate unitary:
+/// `|00> -> |00>, |01> -> i|10>, |10> -> i|01>, |11> -> |11>`.
+pub fn gate_iswap() -> ComplexValue {
+    let mut re = vec![0.0f32; 16];
+    let mut im = vec![0.0f32; 16];
+    re[0] = 1.0;
+    im[6] = 1.0;
+    im[9] = 1.0;
+    re[15] = 1.0;
+    ComplexValue::from_slices(re, im, vec![4, 4]).unwrap()
+}
+
+/// Exact differentiable 2-qubit entanglement fidelity `F_ent(E, U)` from the
+/// 16 evolved Pauli basis operators `[E(II), E(IX), ..., E(ZZ)]`:
+///
+/// `F_ent(E, U) = (1 / 64) Σ_{P ∈ {I,X,Y,Z}^{⊗2}} Re(Tr(U P U† · E(P)))`
+///
+/// Exact for any linear CPTP channel `E` (including reduced 2-qubit dynamics
+/// traced over a spectator TLS defect `E(P) = Tr_E[Λ(P ⊗ |0><0|_E)]`).
+pub fn entanglement_fidelity_2q(
+    evolved_paulis: &[ComplexValue],
+    target_unitary: &ComplexValue,
+) -> Result<Value> {
+    if evolved_paulis.len() != 16 {
+        return Err(anyhow!(
+            "entanglement_fidelity_2q expects 16 evolved Pauli basis ops, got {}",
+            evolved_paulis.len()
+        ));
+    }
+    let basis = pauli_basis_2q();
+    let u_dag = target_unitary.dagger()?;
+    let mut acc: Option<Value> = None;
+    for (p, ep) in basis.iter().zip(evolved_paulis.iter()) {
+        let up_udag = target_unitary.matmul(p)?.matmul(&u_dag)?;
+        let term = up_udag.matmul(ep)?.trace_real()?;
+        acc = Some(match acc {
+            None => term,
+            Some(s) => s.add(&term)?,
+        });
+    }
+    acc.unwrap().scale(1.0 / 64.0)
+}
+
+/// Exact differentiable 2-qubit Haar-averaged gate fidelity:
+/// `F_avg(E, U) = (4 * F_ent(E, U) + 1) / 5`.
+pub fn average_gate_fidelity_2q(
+    evolved_paulis: &[ComplexValue],
+    target_unitary: &ComplexValue,
+) -> Result<Value> {
+    let f_ent = entanglement_fidelity_2q(evolved_paulis, target_unitary)?;
+    let one = crate::autograd::Value::leaf(crate::tensor::Tensor::from_vec(vec![1.0], vec![1])?);
+    f_ent.scale(4.0)?.add(&one)?.scale(0.2)
+}
+
+/// Exact differentiable 2-qubit gate process infidelity `1 - F_avg(E, U)`.
+pub fn gate_process_infidelity_2q(
+    evolved_paulis: &[ComplexValue],
+    target_unitary: &ComplexValue,
+) -> Result<Value> {
+    let fid = average_gate_fidelity_2q(evolved_paulis, target_unitary)?;
+    one_minus(&fid)
+}

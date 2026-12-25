@@ -302,3 +302,156 @@ pub fn synthesize_non_markovian_gate(
         distortion_decay_r: if use_distortion { r_clamped } else { 0.0 },
     })
 }
+
+/// Serializable synthesized 2-qubit entangling gate pulse (under ZZ crosstalk
+/// and a spectator TLS defect in the 8×8 `Q0 ⊗ Q1 ⊗ TLS` Hilbert space).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Synthesized2QGatePulse {
+    pub gate_name: String,
+    pub dt: f32,
+    pub slices: usize,
+    pub u_zz: Vec<f32>,
+    pub u_xy: Vec<f32>,
+    pub u_z0: Vec<f32>,
+    pub u_z1: Vec<f32>,
+    pub average_gate_fidelity: f32,
+}
+
+/// Synthesize a 2-qubit entangling gate (`"CZ"` or `"ISWAP"`) maximizing **exact
+/// 2-qubit Haar-averaged gate fidelity** (`F_avg = (4 F_ent + 1) / 5` over all
+/// 16 Pauli basis operators in parallel via Rayon) in the presence of residual
+/// `ZZ` crosstalk, qubit detunings, and an unobserved spectator TLS defect
+/// coupled to Qubit 1 (`8×8` Hilbert space `Q0 ⊗ Q1 ⊗ TLS`).
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_2q_entangling_gate(
+    w0: f32,
+    w1: f32,
+    j_zz_residual: f32,
+    w_tls: f32,
+    g_tls_swap: f32,
+    gamma_q: f32,
+    gamma_tls: f32,
+    gate_name: &str,
+    slices: usize,
+    dt: f32,
+    epochs: usize,
+) -> Result<Synthesized2QGatePulse> {
+    use crate::quantum::process::{gate_cz, gate_iswap, gate_process_infidelity_2q, pauli_basis_2q};
+
+    let target_u = match gate_name.to_uppercase().as_str() {
+        "CZ" => gate_cz(),
+        "ISWAP" => gate_iswap(),
+        _ => return Err(anyhow!("unsupported 2Q gate '{}' (expected CZ or ISWAP)", gate_name)),
+    };
+
+    // 8x8 operators on Q0 ⊗ Q1 ⊗ TLS
+    let zii = pauli_string("ZII")?;
+    let izi = pauli_string("IZI")?;
+    let iiz = pauli_string("IIZ")?;
+    let zzi = pauli_string("ZZI")?;
+    let xy_q01 = pauli_string("XXI")?
+        .add(&pauli_string("YYI")?)?
+        .scale_real(0.5)?;
+    let tls_swap = pauli_string("IXX")?
+        .add(&pauli_string("IYY")?)?
+        .scale_real(0.5)?;
+    let sm_q0 = pauli_string("-II")?;
+    let sm_q1 = pauli_string("I-I")?;
+    let sm_tls = pauli_string("II-")?;
+
+    // Lift all 16 two-qubit Pauli basis operators P_k -> P_k ⊗ |0><0|_TLS
+    let basis_se: Vec<ComplexValue> = pauli_basis_2q()
+        .into_iter()
+        .map(|p| p.kron(&state_zero()).unwrap())
+        .collect();
+
+    let total_t = (slices as f32) * dt;
+    let init_zz = if gate_name.eq_ignore_ascii_case("CZ") {
+        -std::f32::consts::FRAC_PI_4 / total_t.max(1e-3)
+    } else {
+        0.0
+    };
+    let init_xy = if gate_name.eq_ignore_ascii_case("ISWAP") {
+        -std::f32::consts::FRAC_PI_2 / total_t.max(1e-3)
+    } else {
+        0.0
+    };
+
+    let u_zz: Vec<Value> = (0..slices).map(|_| scalar(init_zz)).collect();
+    let u_xy: Vec<Value> = (0..slices).map(|_| scalar(init_xy)).collect();
+    let u_z0: Vec<Value> = (0..slices)
+        .map(|_| scalar(std::f32::consts::FRAC_PI_4 / total_t.max(1e-3) - w0))
+        .collect();
+    let u_z1: Vec<Value> = (0..slices)
+        .map(|s| {
+            // Alternating bipolar flux excursion detunes Q1 off-resonance from the spectator TLS
+            let detune = if s < slices / 2 { 2.5 } else { -2.5 };
+            scalar(std::f32::consts::FRAC_PI_4 / total_t.max(1e-3) - w1 + detune)
+        })
+        .collect();
+
+    let mut params = Vec::with_capacity(4 * slices);
+    params.extend(u_zz.clone());
+    params.extend(u_xy.clone());
+    params.extend(u_z0.clone());
+    params.extend(u_z1.clone());
+    let mut opt = AdamW::new(0.18, 0.9, 0.999, 1e-8, 0.0);
+
+    let mut final_fid = 0.0f32;
+    for _ in 0..epochs.max(1) {
+        opt.zero_grad(&params);
+        let p_zz = ControlPulse::new(zzi.clone(), u_zz.clone());
+        let p_xy = ControlPulse::new(xy_q01.clone(), u_xy.clone());
+        let p_z0 = ControlPulse::new(zii.clone(), u_z0.clone());
+        let p_z1 = ControlPulse::new(izi.clone(), u_z1.clone());
+
+        let evolved_se = lindblad_evolve_driven_adjoint_batch(
+            &basis_se,
+            &[
+                (scalar(w0), zii.clone()),
+                (scalar(w1), izi.clone()),
+                (scalar(j_zz_residual), zzi.clone()),
+                (scalar(w_tls), iiz.clone()),
+                (scalar(g_tls_swap), tls_swap.clone()),
+            ],
+            &[p_zz.clone(), p_xy.clone(), p_z0.clone(), p_z1.clone()],
+            &[
+                (scalar(gamma_q), sm_q0.clone()),
+                (scalar(gamma_q), sm_q1.clone()),
+                (scalar(gamma_tls), sm_tls.clone()),
+            ],
+            dt,
+            slices,
+            1,
+        )?;
+
+        let evolved_2q: Vec<ComplexValue> = evolved_se
+            .iter()
+            .map(|r| partial_trace_env(r, 4, 2))
+            .collect::<Result<Vec<_>>>()?;
+
+        let infid = gate_process_infidelity_2q(&evolved_2q, &target_u)?;
+        final_fid = 1.0 - infid.tensor().get(0);
+
+        let reg = p_zz
+            .smoothness_penalty()?
+            .add(&p_xy.smoothness_penalty()?)?
+            .add(&p_z0.smoothness_penalty()?)?
+            .add(&p_z1.smoothness_penalty()?)?
+            .scale(0.0005)?;
+        let loss = infid.add(&reg)?;
+        loss.backward();
+        opt.step(&params, Some(5.0));
+    }
+
+    Ok(Synthesized2QGatePulse {
+        gate_name: gate_name.to_uppercase(),
+        dt,
+        slices,
+        u_zz: u_zz.iter().map(|v| v.tensor().get(0)).collect(),
+        u_xy: u_xy.iter().map(|v| v.tensor().get(0)).collect(),
+        u_z0: u_z0.iter().map(|v| v.tensor().get(0)).collect(),
+        u_z1: u_z1.iter().map(|v| v.tensor().get(0)).collect(),
+        average_gate_fidelity: final_fid,
+    })
+}

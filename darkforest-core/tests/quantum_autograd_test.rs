@@ -910,3 +910,34 @@ fn batched_adjoint_and_hardware_json_roundtrip() {
     assert!((report.readout_p10 - true_p10).abs() < 0.03, "p10={}", report.readout_p10);
     assert!((report.readout_p01 - true_p01).abs() < 0.03, "p01={}", report.readout_p01);
 }
+
+#[test]
+fn two_qubit_exact_process_fidelity_and_cz_under_spectator_tls() {
+    use darkforest_core::quantum::{
+        average_gate_fidelity_2q, gate_cz, pauli_basis_2q, synthesize_2q_entangling_gate,
+    };
+
+    // 1. Exact identity check: ideal CZ applied to the 16 Pauli ops must give F_avg == 1.0
+    let cz = gate_cz();
+    let cz_dag = cz.dagger().unwrap();
+    let ideal_evolved: Vec<ComplexValue> = pauli_basis_2q()
+        .into_iter()
+        .map(|p| cz.matmul(&p).unwrap().matmul(&cz_dag).unwrap())
+        .collect();
+    let f_ideal = average_gate_fidelity_2q(&ideal_evolved, &cz)
+        .unwrap()
+        .tensor()
+        .get(0);
+    assert!((f_ideal - 1.0).abs() < 1e-5, "expected ideal CZ F_avg=1.0, got {f_ideal}");
+
+    // 2. Synthesize CZ gate in 8x8 (Q0 ⊗ Q1 ⊗ Spectator TLS) under ZZ crosstalk + TLS swap
+    let pulse = synthesize_2q_entangling_gate(
+        0.30, -0.25, 0.15, 0.20, 0.45, 0.01, 0.08, "CZ", 10, 0.12, 60,
+    )
+    .unwrap();
+    assert!(
+        pulse.average_gate_fidelity > 0.95,
+        "expected 2Q CZ exact Haar F_avg > 0.95 under spectator TLS, got {}",
+        pulse.average_gate_fidelity
+    );
+}

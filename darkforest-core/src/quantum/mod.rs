@@ -32,8 +32,9 @@ pub use channel::{
 pub use complex::{ComplexValue, WirtingerGrad};
 pub use distortion::{exponential_distortion_kernel, fir_filter_pulse};
 pub use hardware_io::{
-    learn_hardware_physics_from_dataset, synthesize_non_markovian_gate, DiscoveredPhysicsReport,
-    HardwareDataset, ShotRecord, SynthesizedGatePulse,
+    learn_hardware_physics_from_dataset, synthesize_2q_entangling_gate,
+    synthesize_non_markovian_gate, DiscoveredPhysicsReport, HardwareDataset, ShotRecord,
+    Synthesized2QGatePulse, SynthesizedGatePulse,
 };
 pub use lindblad::{
     lindblad_evolve_rk4, lindblad_step_rk4, lindblad_trajectory_rk4, LindbladModel,
@@ -56,8 +57,10 @@ pub use operators::{
     state_zero, PauliHamiltonian,
 };
 pub use process::{
-    average_gate_fidelity_1q, cardinal_states_1q, gate_h, gate_process_infidelity_1q, gate_rx,
-    gate_ry, gate_rz, gate_sx, gate_x, gate_y, gate_z, target_cardinal_states_1q,
+    average_gate_fidelity_1q, average_gate_fidelity_2q, cardinal_states_1q,
+    entanglement_fidelity_2q, gate_cnot, gate_cz, gate_h, gate_iswap, gate_process_infidelity_1q,
+    gate_process_infidelity_2q, gate_rx, gate_ry, gate_rz, gate_sx, gate_x, gate_y, gate_z,
+    pauli_basis_2q, target_cardinal_states_1q,
 };
 pub use pulse::{
     driven_lindblad_evolve_rk4, pure_state_infidelity, ControlPulse, DrivenLindbladModel,
