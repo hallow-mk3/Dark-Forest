@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 pyo3 = { version = "0.22", features = ["extension-module"], optional = true }
 darkforest-core = { path = "../darkforest-core" }
 anyhow = { workspace = true }
+serde_json = { workspace = true }
 
 [features]
 default = []

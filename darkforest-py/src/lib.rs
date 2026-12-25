@@ -356,6 +356,17 @@ impl PyStaticGPT2 {
     }
 
     #[getter]
+    fn bf16(&self) -> bool {
+        self.inner.is_bf16()
+    }
+
+    fn set_bf16(&mut self, enabled: bool) -> PyResult<()> {
+        self.inner.set_bf16(enabled).map_err(|e| {
+            PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("set_bf16 failed: {e}"))
+        })
+    }
+
+    #[getter]
     fn step_count(&self) -> usize {
         self.inner.step_count()
     }
@@ -1436,6 +1447,69 @@ impl PyNoGrad {
 }
 
 #[cfg(feature = "python")]
+#[pyfunction]
+fn learn_quantum_hardware_json(dataset_json: &str, epochs: usize) -> PyResult<String> {
+    let dataset: darkforest_core::quantum::HardwareDataset = serde_json::from_str(dataset_json)
+        .map_err(|e| {
+            PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                "invalid HardwareDataset JSON: {e}"
+            ))
+        })?;
+    let report =
+        darkforest_core::quantum::learn_hardware_physics_from_dataset(&dataset, epochs).map_err(
+            |e| {
+                PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
+                    "quantum hardware learning failed: {e}"
+                ))
+            },
+        )?;
+    serde_json::to_string_pretty(&report).map_err(|e| {
+        PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
+            "failed to serialize DiscoveredPhysicsReport: {e}"
+        ))
+    })
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn synthesize_decoupling_gate_json(
+    ws: f32,
+    we: f32,
+    g_swap: f32,
+    gs: f32,
+    ge: f32,
+    gate_name: &str,
+    slices: usize,
+    dt: f32,
+    distortion_decay_r: f32,
+    epochs: usize,
+) -> PyResult<String> {
+    let pulse = darkforest_core::quantum::synthesize_non_markovian_gate(
+        ws,
+        we,
+        g_swap,
+        gs,
+        ge,
+        gate_name,
+        slices,
+        dt,
+        distortion_decay_r,
+        epochs,
+    )
+    .map_err(|e| {
+        PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
+            "non-Markovian gate synthesis failed: {e}"
+        ))
+    })?;
+    serde_json::to_string_pretty(&pulse).map_err(|e| {
+        PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
+            "failed to serialize SynthesizedGatePulse: {e}"
+        ))
+    })
+}
+
+#[cfg(feature = "python")]
 #[pymodule]
 fn _darkforest_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
@@ -1444,6 +1518,8 @@ fn _darkforest_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(smoke_test, m)?)?;
     m.add_function(wrap_pyfunction!(benchmark_matrix_step, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_sync, m)?)?;
+    m.add_function(wrap_pyfunction!(learn_quantum_hardware_json, m)?)?;
+    m.add_function(wrap_pyfunction!(synthesize_decoupling_gate_json, m)?)?;
     m.add_class::<PyTensor>()?;
     m.add_class::<PySGD>()?;
     m.add_class::<PyAdamW>()?;

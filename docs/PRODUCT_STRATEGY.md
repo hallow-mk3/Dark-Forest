@@ -2,60 +2,50 @@
 
 ## Product thesis
 
-Dark Forest should not try to out-implement PyTorch feature-for-feature. Instead, it should win on the workloads where explicit control, deterministic execution, and minimal hidden memory movement matter more than a massive ecosystem.
+Dark Forest is a **Rust autograd engine for learning the physics of noisy quantum hardware**.
 
-### Where it is stronger
+General-purpose deep learning frameworks (PyTorch, JAX) are optimized for large-batch real-valued neural networks and carry heavy Python/runtime overhead. Learning the physics of real quantum processors—Hamiltonian tomography, Lindbladian/decoherence identification, crosstalk estimation, and pulse-level calibration—has a different profile:
 
-- explicit device residency rules reduce surprise copies
-- Rust core gives memory safety and predictable execution
-- a smaller API surface is easier to reason about and ship reliably
-- CUDA execution is more clearly controlled and easier to profile
+- **Complex-valued linear algebra & Wirtinger calculus** are first-class, not bolted on.
+- **Physical constraints** (Hermiticity $H = H^\dagger$, positive semi-definiteness $\rho \succeq 0$, unit trace $\operatorname{Tr}(\rho) = 1$, non-negative decay rates $\gamma_k \ge 0$, CPTP Kraus maps) must be preserved by construction during optimization.
+- **Small-to-medium dense Hilbert spaces** ($2^n \times 2^n$ density matrices for $n \in [1, 8]$ qubits) with deep time-evolution graphs (ODE / Lindblad unrolling) are dominated by framework dispatch overhead in Python, where compiled Rust shines.
+- **Deterministic, low-latency, single-binary deployment** enables embedding noise-learning and calibration loops directly alongside cryogenic control electronics and FPGA/lab hosts.
 
-### Where it is not yet competitive
+## Architecture
 
-- ecosystem breadth: PyTorch has broad model support, tooling, and integrations
-- distributed training and multi-GPU orchestration
-- end-user ergonomics and notebook-first workflows
-- broad compiler/runtime support across hardware and OS environments
+Dark Forest retains its deterministic `Tensor` + `Value` autograd core, optimizers (`AdamW`, `SGD`), and optional CUDA backend, and layers a first-class `quantum` physics engine on top:
 
-## Initial ship target
-
-The first ship target is not a general replacement for PyTorch. It is a narrower product:
-
-- CPU + CUDA training runtime for single-device experiments
-- Rust-first autograd engine with explicit Tensor device semantics
-- Python bindings for model definition and benchmark integration
-- deterministic numerical checks and clear failure modes
+```text
+darkforest-core
+├── tensor / autograd / optimizer   (Existing deterministic real-valued autograd + CUDA runtime)
+└── quantum                         (First-class noisy quantum hardware physics engine)
+    ├── complex.rs                  (ComplexValue, Wirtinger gradients, dagger, kron, commutator, trace)
+    ├── operators.rs                (Pauli basis, multi-qubit strings, ladder ops, basis density matrices)
+    ├── lindblad.rs                 (Differentiable GKSL/Lindblad master equation & RK4 time evolution)
+    ├── channel.rs                  (Differentiable Kraus / CPTP channels: T1, T2, depolarizing, learnable)
+    └── observables.rs              (Expectation values, purity, Hilbert-Schmidt & tomographic losses)
+```
 
 ## Roadmap
 
-### Phase 1: stable alpha
+### Phase 1: Quantum Autograd Core (Current)
 
-- stable CPU autograd passes
-- CUDA fallback path when GPU toolchain is unavailable
-- Python package scaffolding via maturin
-- clear install and build instructions
-- release notes and supported environment matrix
+- Complex-valued differentiable tensors (`ComplexValue`) with exact Wirtinger derivatives
+- Hermitian, PSD density matrix, and Pauli-basis Hamiltonian parameterizations
+- Differentiable Lindblad master equation solver (RK4) for continuous-time open quantum systems
+- Differentiable Kraus channels (amplitude damping, dephasing, depolarizing, learnable CPTP)
+- Finite-difference gradient verification suite and noisy superconducting qubit hardware tomography demo
 
-### Phase 2: product-grade runtime
+### Phase 2: Hardware-Scale Characterization & Performance
 
-- fully explicit device transfer policies
-- optimizer state pinned to device when applicable
-- fused CPU/GPU execution boundaries for common ops
-- a model zoo with small, tested architectures
-- benchmarking harness with median/variance reporting
+- Native `f64` complex precision mode for high-accuracy tomography and stiff ODEs
+- Adjoint sensitivity method for memory-efficient backpropagation through long Lindblad trajectories
+- Matrix exponential (`expm`) and Padé/Magnus integrators with analytical Fréchet derivatives
+- Time-dependent control Hamiltonians $H(t) = H_0 + \sum_k u_k(t) H_k$ for pulse-level calibration & GRAPE
+- Batched multi-qubit density-matrix kernels on CPU (SIMD/Rayon) and CUDA
 
-### Phase 3: real-world adoption
+### Phase 3: Lab Integration & Calibration Workflows
 
-- user-facing training APIs inspired by PyTorch but smaller
-- serialization and checkpointing support
-- mixed precision and memory profiling
-- reproducible examples for fine-tuning and benchmarking
-
-## Product positioning
-
-Instead of "PyTorch replacement," the cleaner positioning is:
-
-> Dark Forest is a Rust-native ML runtime for controlled, device-aware training workloads that value performance clarity and execution determinism over framework breadth.
-
-That is a defensible product story and a much more realistic target than claiming universal superiority over PyTorch.
+- Readout error / POVM learning and SPAM-robust gate-set tomography (GST)
+- Noise-model export/import (JSON / SafeTensors) for downstream error mitigation and circuit compilers
+- Python bindings (`darkforest-py`) for interop with Qiskit, Cirq, and lab measurement datasets

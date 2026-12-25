@@ -1,7 +1,6 @@
-//! Dark Forest ML Framework — Core Library
+//! Dark Forest — Rust Autograd Engine for Learning the Physics of Noisy Quantum Hardware.
 //!
-//! Rust-based autograd engine with CPU and CUDA backends.
-//! Architecture: Tensor → Ops → Autograd Graph → Optimizer
+//! Architecture: Tensor → Autograd Graph → Complex/Wirtinger Quantum Physics Engine → Optimizer
 
 pub mod autograd;
 pub mod cluster;
@@ -14,6 +13,7 @@ pub mod nn;
 pub mod ops;
 pub mod optimizer;
 pub mod provenance;
+pub mod quantum;
 pub mod scheduler;
 pub mod semantic_type;
 pub mod tensor;

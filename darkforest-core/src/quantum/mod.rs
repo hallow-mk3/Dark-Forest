@@ -1,0 +1,64 @@
+//! Quantum Physics Autograd Engine for Noisy Quantum Hardware.
+//!
+//! Provides complex-valued tensors with Wirtinger automatic differentiation,
+//! Pauli/ladder operator builders, differentiable Lindblad master equations
+//! (unrolled RK4, O(1)-graph `f64` adjoint, and Rayon-parallel batched adjoint),
+//! non-Markovian partial trace & BLP information-backflow witnesses for
+//! hidden-TLS discovery, cryogenic pulse distortion (FIR/exponential filters),
+//! exact Bowdrey Haar-averaged gate fidelity, SPAM/readout error models with
+//! finite-shot NLL, CPTP Kraus channels, and JSON hardware dataset I/O.
+
+pub mod adjoint;
+pub mod channel;
+pub mod complex;
+pub mod distortion;
+pub mod hardware_io;
+pub mod lindblad;
+pub mod measurement;
+pub mod non_markovian;
+pub mod observables;
+pub mod ops;
+pub mod operators;
+pub mod process;
+pub mod pulse;
+
+pub use adjoint::{
+    lindblad_evolve_adjoint, lindblad_evolve_adjoint_batch, lindblad_evolve_driven_adjoint,
+    lindblad_evolve_driven_adjoint_batch,
+};
+pub use channel::{
+    amplitude_damping_kraus, apply_kraus, cptp_penalty, depolarizing_kraus, phase_damping_kraus,
+};
+pub use complex::{ComplexValue, WirtingerGrad};
+pub use distortion::{exponential_distortion_kernel, fir_filter_pulse};
+pub use hardware_io::{
+    learn_hardware_physics_from_dataset, synthesize_non_markovian_gate, DiscoveredPhysicsReport,
+    HardwareDataset, ShotRecord, SynthesizedGatePulse,
+};
+pub use lindblad::{
+    lindblad_evolve_rk4, lindblad_step_rk4, lindblad_trajectory_rk4, LindbladModel,
+};
+pub use measurement::{
+    diagonal_probabilities, measure_basis_probabilities, sample_shots, shot_nll_loss,
+    MeasurementBasis, ReadoutConfusionModel, SingleQubitReadoutModel,
+};
+pub use non_markovian::{
+    blp_non_markovianity, partial_trace_env, partial_trace_sys, trace_distance_qubit,
+};
+pub use observables::{expectation_mse_loss, hilbert_schmidt_loss, scalar_mse};
+pub use ops::{
+    div_scalar_val, kron_2d, mul_scalar_val, one_minus, pow2, sigmoid, softplus, sqrt_safe,
+    trace_2d,
+};
+pub use operators::{
+    density_from_ket, hadamard, maximally_mixed, pauli_i, pauli_string, pauli_x, pauli_y, pauli_z,
+    sigma_minus, sigma_plus, state_minus, state_minus_i, state_one, state_plus, state_plus_i,
+    state_zero, PauliHamiltonian,
+};
+pub use process::{
+    average_gate_fidelity_1q, cardinal_states_1q, gate_h, gate_process_infidelity_1q, gate_rx,
+    gate_ry, gate_rz, gate_sx, gate_x, gate_y, gate_z, target_cardinal_states_1q,
+};
+pub use pulse::{
+    driven_lindblad_evolve_rk4, pure_state_infidelity, ControlPulse, DrivenLindbladModel,
+};

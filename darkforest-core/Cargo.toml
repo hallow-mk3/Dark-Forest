@@ -1,13 +1,25 @@
 [package]
 name = "darkforest-core"
 version = "1.0.0"
-description = "Deterministic Rust and CUDA machine learning runtime featuring pre-allocated static execution graphs and custom fused attention kernels."
+description = "Deterministic Rust autograd engine for learning the physics of noisy quantum hardware, built on a zero-surprise tensor and CUDA runtime."
 license = "MIT"
 authors = ["Dark Forest contributors"]
 repository = "https://github.com/your-org/darkforest"
-keywords = ["machine-learning", "cuda", "rust", "deep-learning", "transformer"]
-categories = ["science", "machine-learning"]
+keywords = ["quantum-computing", "autograd", "rust", "open-quantum-systems", "lindblad"]
+categories = ["science", "simulation"]
 edition = "2021"
+
+[[bin]]
+name = "learn_quantum_hardware"
+path = "src/bin/learn_quantum_hardware.rs"
+
+[[bin]]
+name = "discover_hidden_tls"
+path = "src/bin/discover_hidden_tls.rs"
+
+[[bin]]
+name = "bench_quantum_scaling"
+path = "src/bin/bench_quantum_scaling.rs"
 
 [[bin]]
 name = "grad_check"
@@ -40,6 +52,11 @@ path = "src/bin/darkforest_cli.rs"
 [[bin]]
 name = "bench_sequence_limit"
 path = "src/bin/bench_sequence_limit.rs"
+required-features = ["cuda"]
+
+[[bin]]
+name = "bench_gpt2_e2e"
+path = "src/bin/bench_gpt2_e2e.rs"
 required-features = ["cuda"]
 
 [dependencies]

@@ -1,7 +1,7 @@
 # Dark-Forest Project Rules
 
 ## Project Overview
-**Dark-Forest** is a specialized high-performance AI training framework and optimization engine (cloned from `https://github.com/hallow-mk3/Dark-Forest`). It delivers hardware-accelerated model training, CUDA kernels, core training loops, and distributed computation pipelines.
+**Dark-Forest** is a Rust autograd engine for learning the physics of noisy quantum hardware (cloned from `https://github.com/hallow-mk3/Dark-Forest`). Built on a deterministic Rust tensor/autograd core with optional CUDA acceleration, it provides complex-valued tensors with Wirtinger automatic differentiation, density-matrix evolution, differentiable Lindblad master equations, and CPTP Kraus channel learning for quantum hardware characterization and noise tomography.
 
 ---
 

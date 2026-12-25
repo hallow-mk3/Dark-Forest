@@ -110,14 +110,10 @@ impl Value {
 
     pub fn zero_grad(&self) {
         let mut inner = self.0.lock().unwrap();
-        if let Some(ref g) = inner.grad {
-            g.zero_grad();
-        } else {
-            inner.grad = Some(Tensor::zeros_device(
-                inner.tensor.shape.clone(),
-                inner.tensor.device.clone(),
-            ));
-        }
+        inner.grad = Some(Tensor::zeros_device(
+            inner.tensor.shape.clone(),
+            inner.tensor.device.clone(),
+        ));
     }
 
     pub fn accumulate_grad(&self, grad: &Tensor) {
