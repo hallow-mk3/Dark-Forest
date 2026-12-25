@@ -57,6 +57,10 @@ Real superconducting qubits couple to unobserved microscopic **Two-Level System 
 - **Zero-Shot Neural Quantum Compiler (`neural_quantum_controller`)**: Trained purely through the `f64` adjoint physics engine (**zero supervised pulse labels**); compiles `0.984–0.986` exact Haar-fidelity pulses for unseen drifting TLS defects in **`31.8 µs`** (**~28,000× faster than GRAPE**).
 - **End-to-End Autonomous QPU Stabilizer (`autonomous_qpu_stabilizer`)**: Takes **raw 1,000-shot noisy measurements** → neural observer → neural pulse compiler → **`0.987–0.989` exact Haar fidelity** in **`25.1–34.5 µs`** from a **`22.5 KB`** checkpoint.
 
+- **2-Qubit Zero-Shot Neural Entangling Gate Compiler (`neural_2q_compiler`)**: Trained end-to-end across all 16 Pauli basis operators in `8×8` `Q0 ⊗ Q1 ⊗ Spectator-TLS` space; compiles 4-channel `CZ` gates for unseen crosstalk + TLS in **`26.0 µs`** (**~75,000× faster than 2Q GRAPE**, `16.7 KB` checkpoint, up to **`0.9584`** exact 2Q Haar fidelity).
+- **Differentiable Neural QEC Syndrome Decoder (`neural_qec_decoder`)**: Trained directly through a 3-qubit CPTP density-matrix QEC cycle; lifts logical fidelity under dual-pair correlated crosstalk bursts from **`0.8000` (Majority-Vote LUT) → `0.9733`** (**7.5× fewer logical errors**).
+- **Stiff Padé(6,6) `expm` + Fréchet Adjoint & Error Mitigation**: Unconditionally unitary `expm` propagator (`U† U = I` to `1e-14`) with exact `D_exp(A†)[G]` Fréchet adjoint, plus differentiable **Probabilistic Error Cancellation (PEC)** and **Richardson Zero-Noise Extrapolation (ZNE)**.
+
 ### 3. Non-Markovian Randomized Benchmarking (Persistent Hidden-TLS, Unseen Defect)
 Running `randomized_benchmarking_tls` compiles `{X, Y, H, SX}` in **`20.7 µs/gate`** and executes deep random circuits ($L = 1 \dots 16$) **without resetting the TLS between gates**:
 
@@ -77,8 +81,14 @@ Running `randomized_benchmarking_tls` compiles `{X, Y, H, SX}` in **`20.7 µs/ga
 ## Try It in 60 Seconds
 
 ```bash
-# 1. Verify all 22 Quantum + AI autograd & finite-difference tests
+# 1. Verify all 26 Quantum + AI autograd & finite-difference tests
 cargo test --release -p darkforest-core --test quantum_autograd_test
+
+# 2. 2-Qubit Zero-Shot Neural Entangling Gate Compiler (26 µs CZ under TLS)
+cargo run --release -p darkforest-core --bin neural_2q_compiler
+
+# 3. Differentiable Neural QEC Syndrome Decoder under correlated crosstalk
+cargo run --release -p darkforest-core --bin neural_qec_decoder
 
 # 2. Non-Markovian Randomized Benchmarking (Universal 4-gate neural compiler, 20.7 µs/gate)
 cargo run --release -p darkforest-core --bin randomized_benchmarking_tls

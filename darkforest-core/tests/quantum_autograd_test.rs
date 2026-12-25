@@ -1862,3 +1862,66 @@ fn neural_qec_decoder_beats_majority_vote_under_correlated_crosstalk() {
         "expected Neural QEC ({nn_fid:.4}) >> Majority-Vote LUT ({lut_fid:.4}) under correlated bursts"
     );
 }
+
+#[test]
+fn pec_and_richardson_zne_cancel_depolarizing_and_dephasing_noise() {
+    use darkforest_core::quantum::{
+        apply_pec_expectation, learn_pec_quasi_probabilities, pauli_i, richardson_zne,
+    };
+
+    // 1. PEC on a 15% depolarizing channel applied to |+>
+    let p_err = 0.15f32;
+    let noisy_paulis = no_grad(|| {
+        let k = depolarizing_kraus(&scalar(p_err)).unwrap();
+        [
+            apply_kraus(&pauli_i(), &k).unwrap(),
+            apply_kraus(&pauli_x(), &k).unwrap(),
+            apply_kraus(&pauli_y(), &k).unwrap(),
+            apply_kraus(&pauli_z(), &k).unwrap(),
+        ]
+    });
+
+    let pec = learn_pec_quasi_probabilities(&noisy_paulis, 120).unwrap();
+    assert!(
+        pec.residual_error < 1e-4,
+        "PEC inversion residual should be near 0, got {}",
+        pec.residual_error
+    );
+
+    let rho_noisy = no_grad(|| {
+        let k = depolarizing_kraus(&scalar(p_err)).unwrap();
+        apply_kraus(&state_plus(), &k).unwrap()
+    });
+    let raw_x = rho_noisy.expectation(&pauli_x()).unwrap().tensor().get(0);
+    let mit_x = apply_pec_expectation(&rho_noisy, &pauli_x(), &pec).unwrap();
+    assert!((raw_x - 0.8).abs() < 0.05, "raw_x={raw_x}");
+    assert!(
+        (mit_x - 1.0).abs() < 5e-3,
+        "PEC mitigated <X> should recover ideal 1.0, got {mit_x}"
+    );
+
+    // 2. Richardson ZNE across noise scales λ ∈ {1.0, 2.0, 3.0} on dephasing Lindblad evolution
+    let lambdas = [1.0f32, 2.0, 3.0];
+    let exps: Vec<f32> = no_grad(|| {
+        lambdas
+            .iter()
+            .map(|&lam| {
+                let rho_t = lindblad_evolve_adjoint(
+                    &state_plus(),
+                    &[(scalar(0.0), pauli_z())],
+                    &[(scalar(0.06 * lam), pauli_z())],
+                    0.1,
+                    8,
+                )
+                .unwrap();
+                rho_t.expectation(&pauli_x()).unwrap().tensor().get(0)
+            })
+            .collect()
+    });
+    let zne_x = richardson_zne(&lambdas, &exps).unwrap();
+    assert!(
+        (1.0 - zne_x).abs() < (1.0 - exps[0]).abs() * 0.15,
+        "Richardson ZNE ({zne_x:.4}) must cut error dramatically vs raw ({:.4})",
+        exps[0]
+    );
+}

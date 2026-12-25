@@ -98,3 +98,10 @@ Evaluating deep random sequences from `{X, Y, H, SX}` continuously on a persiste
 | 8 | 0.4592 | **0.9174** | 41.11% | **1.12%** |
 | 12 | 0.5715 | **0.9037** | 7.48% | **0.88%** |
 | 16 | 0.5261 | **0.8623** | 8.43% | **1.00%** |
+
+### 2.6 2-Qubit Zero-Shot Neural Compiler, Neural QEC, Stiff `expm`, & Error Mitigation
+
+- **Padé(6,6) `expm` + Exact Fréchet Adjoint (`expm.rs`)**: Unconditionally unitary (`U† U = I` to `< 1e-10`) on stiff 2-qubit Hamiltonians (`dt = 2.5, |H| > 4`), matching central finite differences in a single `2d × 2d` `expm` backward pass.
+- **2-Qubit Zero-Shot Neural Compiler (`neural_2q.rs`)**: Compiles 4-channel `CZ` pulses in `8×8` `Q0 ⊗ Q1 ⊗ Spectator-TLS` space in **`26.0 µs`** (`16.7 KB` checkpoint, **`0.9477–0.9584`** exact 2Q Haar fidelity on unseen crosstalk + TLS).
+- **Differentiable Neural QEC Syndrome Decoder (`qec.rs`)**: Under dual-pair correlated crosstalk bursts (`p_single=0.02, p_01=0.15, p_12=0.15`), lifts 3-qubit logical fidelity from **`0.8000` (Majority-Vote LUT) → `0.9733`** (**7.5× fewer logical errors**) while strictly preserving CPTP trace.
+- **Differentiable PEC & Richardson ZNE (`mitigation.rs`)**: Recovers unbiased `<X> = 1.000` from a 15% depolarizing channel (`raw = 0.800`) and cuts dephasing error by `> 85%` via 3-point Richardson extrapolation.

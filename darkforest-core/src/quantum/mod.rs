@@ -18,6 +18,7 @@ pub mod expm;
 pub mod hardware_io;
 pub mod lindblad;
 pub mod measurement;
+pub mod mitigation;
 pub mod neural_2q;
 pub mod neural_quantum;
 pub mod non_markovian;
@@ -55,6 +56,10 @@ pub use lindblad::{
 pub use measurement::{
     diagonal_probabilities, measure_basis_probabilities, sample_shots, shot_nll_loss,
     MeasurementBasis, ReadoutConfusionModel, SingleQubitReadoutModel,
+};
+pub use mitigation::{
+    apply_pec_expectation, learn_pec_quasi_probabilities, richardson_weights, richardson_zne,
+    PecInverse,
 };
 pub use neural_2q::{Neural2QCompilerCheckpoint, Neural2QGateCompiler};
 pub use neural_quantum::{

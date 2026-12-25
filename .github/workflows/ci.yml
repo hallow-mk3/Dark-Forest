@@ -32,7 +32,7 @@ jobs:
       - name: Cargo Test Workspace (CPU Fallback)
         run: cargo test --workspace --verbose
 
-      - name: Quantum + AI Autograd Suite (Release, 22 tests)
+      - name: Quantum + AI Autograd Suite (Release, 26 tests)
         run: cargo test --release -p darkforest-core --test quantum_autograd_test
 
       - name: Mathematical Gradient Check Binary
