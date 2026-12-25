@@ -57,21 +57,16 @@ fn load_dataset() -> String {
 }
 
 fn print_help() {
-    println!("Dark Forest CLI — High-Performance Rust & CUDA ML Engine");
-    println!("Usage:");
+    println!("Dark Forest CLI — Rust Autograd Engine for Noisy Quantum Hardware");
+    println!("Quantum Hardware Commands:");
+    println!("  darkforest_cli calibrate-shots <PATH> [--epochs N]    Learn ω_z, γ_1, SPAM readout from Qiskit/IBM JSON shots");
+    println!("  darkforest_cli synthesize-gate [--gate X|H|SX|CZ|ISWAP] [--distortion R] [--epochs N]");
+    println!("                                                        Synthesize exact Haar-fidelity TLS-decoupled gate pulse");
+    println!("\nLegacy ML / Runtime Commands:");
     println!("  darkforest_cli generate [OPTIONS]     Generate text from a prompt");
     println!("  darkforest_cli chat     [OPTIONS]     Start interactive completion REPL");
     println!("  darkforest_cli info     [OPTIONS]     Print engine configuration and parameters");
-    println!("  darkforest_cli help                   Show this help message\n");
-    println!("  --config <PRESET>    Engine preset: 'gpt2', 'small', 'micro' (default: 'small')");
-    println!("  --prompt <STR>       Input prompt text (default: 'Dark Forest')");
-    println!("  --tokens <INT>       Maximum new tokens to generate (default: 64)");
-    println!("  --temp <FLOAT>       Sampling temperature (default: 0.8)");
-    println!("  --top-k <INT>        Top-K truncation cutoff (default: 40)");
-    println!("  --top-p <FLOAT>      Nucleus Top-P filtering (default: 0.9)");
-    println!("  --rep-penalty <FLOAT> Repetition penalty (default: 1.15)");
-    println!("  --checkpoint <PATH>  Path to model checkpoint to load");
-    println!("  --stream             Stream tokens to stdout in real-time");
+    println!("  darkforest_cli help                   Show this help message");
 }
 
 fn main() -> Result<()> {
@@ -82,6 +77,67 @@ fn main() -> Result<()> {
     }
 
     let command = args[0].as_str();
+
+    // Fast-path Quantum Hardware subcommands (zero legacy GPT-2 engine init)
+    if command == "calibrate-shots" {
+        if args.len() < 2 {
+            anyhow::bail!("Usage: darkforest_cli calibrate-shots <dataset.json> [--epochs 90]");
+        }
+        let path = &args[1];
+        let mut epochs = 90usize;
+        let mut idx = 2;
+        while idx < args.len() {
+            if args[idx] == "--epochs" && idx + 1 < args.len() {
+                epochs = args[idx + 1].parse()?;
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+        }
+        let raw = std::fs::read_to_string(path)?;
+        let dataset: darkforest_core::quantum::HardwareDataset = serde_json::from_str(&raw)?;
+        let report =
+            darkforest_core::quantum::learn_hardware_physics_from_dataset(&dataset, epochs)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    if command == "synthesize-gate" {
+        let mut gate = "X".to_string();
+        let mut distortion = 0.45f32;
+        let mut epochs = 70usize;
+        let mut idx = 1;
+        while idx < args.len() {
+            match args[idx].as_str() {
+                "--gate" if idx + 1 < args.len() => {
+                    gate = args[idx + 1].clone();
+                    idx += 2;
+                }
+                "--distortion" if idx + 1 < args.len() => {
+                    distortion = args[idx + 1].parse()?;
+                    idx += 2;
+                }
+                "--epochs" if idx + 1 < args.len() => {
+                    epochs = args[idx + 1].parse()?;
+                    idx += 2;
+                }
+                _ => idx += 1,
+            }
+        }
+        let upper = gate.to_uppercase();
+        if upper == "CZ" || upper == "ISWAP" {
+            let pulse = darkforest_core::quantum::synthesize_2q_entangling_gate(
+                0.30, -0.25, 0.15, 0.20, 0.45, 0.01, 0.08, &upper, 10, 0.12, epochs,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&pulse)?);
+        } else {
+            let pulse = darkforest_core::quantum::synthesize_non_markovian_gate(
+                0.40, 0.55, 1.00, 0.03, 0.14, &upper, 16, 0.1, distortion, epochs,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&pulse)?);
+        }
+        return Ok(());
+    }
 
     let mut config_preset = "small".to_string();
     let mut prompt = "Dark Forest: ".to_string();
