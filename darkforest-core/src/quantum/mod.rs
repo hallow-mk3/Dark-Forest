@@ -13,6 +13,7 @@ pub mod autonomous_qpu;
 pub mod channel;
 pub mod complex;
 pub mod distortion;
+pub mod drift_loop;
 pub mod experiment_design;
 pub mod expm;
 pub mod hardware_io;
@@ -40,6 +41,7 @@ pub use channel::{
 };
 pub use complex::{ComplexValue, WirtingerGrad};
 pub use distortion::{exponential_distortion_kernel, fir_filter_pulse};
+pub use drift_loop::{drifting_error_rate, FastSingleQubitDecider, SlowDriftTracker};
 pub use experiment_design::{
     fim_add, fim_log_det, fim_trace, fisher_information_matrix, select_next_optimal_experiment,
     CandidateExperiment,

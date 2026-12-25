@@ -42,6 +42,10 @@ name = "neural_qec_decoder"
 path = "src/bin/neural_qec_decoder.rs"
 
 [[bin]]
+name = "track_qubit_drift"
+path = "src/bin/track_qubit_drift.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

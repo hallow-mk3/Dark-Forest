@@ -1925,3 +1925,58 @@ fn pec_and_richardson_zne_cancel_depolarizing_and_dephasing_noise() {
         exps[0]
     );
 }
+
+#[test]
+fn slow_loop_tracks_drifting_single_qubit_error_rate() {
+    use darkforest_core::quantum::{
+        drifting_error_rate, FastSingleQubitDecider, SlowDriftTracker,
+    };
+
+    let total_windows = 60usize;
+    let shots_per_window = 300u32;
+    let init_p = drifting_error_rate(0, total_windows, true);
+
+    let static_fast = FastSingleQubitDecider::new(init_p);
+    let mut adaptive_fast = FastSingleQubitDecider::new(init_p);
+    let mut slow_loop = SlowDriftTracker::new(init_p, 0.12, 8).unwrap();
+
+    let mut static_sq_err = 0.0f32;
+    let mut adaptive_sq_err = 0.0f32;
+    let mut static_nll_sum = 0.0f32;
+    let mut adaptive_nll_sum = 0.0f32;
+
+    for t in 0..total_windows {
+        let p_true = drifting_error_rate(t, total_windows, true);
+        let probs = [p_true, 1.0 - p_true];
+
+        // Separate held-out test batch (evaluated BEFORE updating for window t: no lookahead)
+        let test_c = sample_shots(&probs, shots_per_window, 10_000 + t as u64);
+        let test_counts = [test_c[0], test_c[1]];
+
+        static_sq_err += (static_fast.est_error_rate - p_true).powi(2);
+        adaptive_sq_err += (adaptive_fast.est_error_rate - p_true).powi(2);
+        static_nll_sum += static_fast.eval_nll(test_counts);
+        adaptive_nll_sum += adaptive_fast.eval_nll(test_counts);
+
+        // Training batch for the slow autograd loop -> updates fast loop
+        let train_c = sample_shots(&probs, shots_per_window, 20_000 + t as u64);
+        let new_p = slow_loop
+            .observe_window_and_update([train_c[0], train_c[1]])
+            .unwrap();
+        adaptive_fast.update_from_slow_loop(new_p);
+    }
+
+    let static_rmse = (static_sq_err / (total_windows as f32)).sqrt();
+    let adaptive_rmse = (adaptive_sq_err / (total_windows as f32)).sqrt();
+    let static_nll = static_nll_sum / (total_windows as f32);
+    let adaptive_nll = adaptive_nll_sum / (total_windows as f32);
+
+    assert!(
+        adaptive_rmse < 0.035 && adaptive_rmse < static_rmse * 0.45,
+        "slow loop RMSE ({adaptive_rmse:.4}) should track drift much better than static ({static_rmse:.4})"
+    );
+    assert!(
+        adaptive_nll < static_nll - 0.01,
+        "adaptive fast-loop NLL ({adaptive_nll:.4}) should beat static ({static_nll:.4})"
+    );
+}
