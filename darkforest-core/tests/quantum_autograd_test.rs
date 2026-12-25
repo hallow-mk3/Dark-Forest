@@ -941,3 +941,64 @@ fn two_qubit_exact_process_fidelity_and_cz_under_spectator_tls() {
         pulse.average_gate_fidelity
     );
 }
+
+#[test]
+fn fisher_active_experiment_design_outperforms_naive_probing() {
+    use darkforest_core::quantum::{
+        fim_add, fim_log_det, select_next_optimal_experiment, CandidateExperiment,
+    };
+
+    // Candidate pool across probes (|0>, |1>, |+>, |+i>), times, and bases (X, Y, Z)
+    let mut candidates = Vec::new();
+    for probe_idx in 0..4 {
+        for &time_steps in &[2usize, 6, 12, 20] {
+            for &basis in &[MeasurementBasis::X, MeasurementBasis::Y, MeasurementBasis::Z] {
+                candidates.push(CandidateExperiment {
+                    probe_idx,
+                    time_steps,
+                    basis,
+                });
+            }
+        }
+    }
+
+    // Active D-optimal selection over 6 rounds
+    let mut active_fim = vec![vec![0.0f64; 2]; 2];
+    for _ in 0..6 {
+        let (_best_idx, _score, best_fim) = select_next_optimal_experiment(
+            &candidates,
+            &active_fim,
+            0.60,
+            0.20,
+            None,
+            0.1,
+        )
+        .unwrap();
+        active_fim = fim_add(&active_fim, &best_fim);
+    }
+    let active_log_det = fim_log_det(&active_fim, 1e-4);
+
+    // Naive baseline: probing |0> in Z basis (which is insensitive to both ω_z and γ_1!)
+    // vs. fixed unoptimized subset of candidates
+    let naive_subset = &candidates[0..6];
+    let mut naive_fim = vec![vec![0.0f64; 2]; 2];
+    for c in naive_subset {
+        let (_, _, f) = select_next_optimal_experiment(
+            &[*c],
+            &naive_fim,
+            0.60,
+            0.20,
+            None,
+            0.1,
+        )
+        .unwrap();
+        naive_fim = fim_add(&naive_fim, &f);
+    }
+    let naive_log_det = fim_log_det(&naive_fim, 1e-4);
+
+    // Active Fisher-optimal probing must extract orders of magnitude more Fisher information
+    assert!(
+        active_log_det > naive_log_det + 5.0,
+        "expected active D-optimal log-det ({active_log_det:.3}) >> naive ({naive_log_det:.3})"
+    );
+}

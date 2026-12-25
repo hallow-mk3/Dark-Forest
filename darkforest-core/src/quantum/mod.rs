@@ -12,6 +12,7 @@ pub mod adjoint;
 pub mod channel;
 pub mod complex;
 pub mod distortion;
+pub mod experiment_design;
 pub mod hardware_io;
 pub mod lindblad;
 pub mod measurement;
@@ -31,6 +32,10 @@ pub use channel::{
 };
 pub use complex::{ComplexValue, WirtingerGrad};
 pub use distortion::{exponential_distortion_kernel, fir_filter_pulse};
+pub use experiment_design::{
+    fim_add, fim_log_det, fim_trace, fisher_information_matrix, select_next_optimal_experiment,
+    CandidateExperiment,
+};
 pub use hardware_io::{
     learn_hardware_physics_from_dataset, synthesize_2q_entangling_gate,
     synthesize_non_markovian_gate, DiscoveredPhysicsReport, HardwareDataset, ShotRecord,
