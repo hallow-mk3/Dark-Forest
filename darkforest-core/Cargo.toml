@@ -38,6 +38,10 @@ name = "neural_2q_compiler"
 path = "src/bin/neural_2q_compiler.rs"
 
 [[bin]]
+name = "neural_qec_decoder"
+path = "src/bin/neural_qec_decoder.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

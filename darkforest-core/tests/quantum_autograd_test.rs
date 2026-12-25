@@ -1811,3 +1811,54 @@ fn neural_2q_compiler_zero_shot_cz_under_unseen_crosstalk_and_tls() {
         "expected zero-shot 2Q CZ Haar F_avg > 0.94 on unseen crosstalk+TLS, got {fid}"
     );
 }
+
+#[test]
+fn neural_qec_decoder_beats_majority_vote_under_correlated_crosstalk() {
+    use darkforest_core::quantum::{
+        apply_correlated_qec_noise, decode_majority_vote_3q, encode_repetition_3q,
+        NeuralQECDecoder,
+    };
+
+    let logical_zero = encode_repetition_3q(1.0, 0.0, 0.0, 0.0).unwrap();
+
+    // Correlated Q0-Q1 crosstalk burst regime: p_pair_01 = 0.20 >> p_single = 0.02
+    let (ps, p01, p12) = (0.02f32, 0.20f32, 0.01f32);
+    let ctx = [ps, p01, p12];
+
+    let rho_noisy = no_grad(|| apply_correlated_qec_noise(&logical_zero, ps, p01, p12).unwrap());
+    let lut_fid = no_grad(|| {
+        decode_majority_vote_3q(&rho_noisy)
+            .unwrap()
+            .expectation(&logical_zero)
+            .unwrap()
+            .tensor()
+            .get(0)
+    });
+
+    let decoder = NeuralQECDecoder::new(3, 16, 2026).unwrap();
+    let params = decoder.parameters();
+    let mut opt = AdamW::new(0.10, 0.9, 0.999, 1e-8, 0.0);
+
+    for _ in 0..45 {
+        opt.zero_grad(&params);
+        let rho_rec = decoder.decode_channel(&rho_noisy, &ctx).unwrap();
+        let loss = pure_state_infidelity(&rho_rec, &logical_zero).unwrap();
+        loss.backward();
+        opt.step(&params, Some(5.0));
+    }
+
+    let (nn_fid, tr_val) = no_grad(|| {
+        let rho_rec = decoder.decode_channel(&rho_noisy, &ctx).unwrap();
+        (
+            rho_rec.expectation(&logical_zero).unwrap().tensor().get(0),
+            rho_rec.trace_real().unwrap().tensor().get(0),
+        )
+    });
+
+    // CPTP trace preservation & dramatic improvement over textbook Majority-Vote LUT
+    assert!((tr_val - 1.0).abs() < 1e-5, "QEC channel must preserve Tr(ρ)=1, got {tr_val}");
+    assert!(
+        nn_fid > 0.95 && nn_fid > lut_fid + 0.15,
+        "expected Neural QEC ({nn_fid:.4}) >> Majority-Vote LUT ({lut_fid:.4}) under correlated bursts"
+    );
+}

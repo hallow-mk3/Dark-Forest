@@ -26,6 +26,7 @@ pub mod ops;
 pub mod operators;
 pub mod process;
 pub mod pulse;
+pub mod qec;
 pub mod rb;
 
 pub use adjoint::{
@@ -81,6 +82,10 @@ pub use process::{
 };
 pub use pulse::{
     driven_lindblad_evolve_rk4, pure_state_infidelity, ControlPulse, DrivenLindbladModel,
+};
+pub use qec::{
+    apply_correlated_qec_noise, decode_majority_vote_3q, encode_repetition_3q,
+    repetition_recovery_ops, repetition_syndrome_projectors, NeuralQECDecoder,
 };
 pub use rb::{
     estimate_epg_from_survival, evaluate_non_markovian_sequence, naive_gate_pulses,
