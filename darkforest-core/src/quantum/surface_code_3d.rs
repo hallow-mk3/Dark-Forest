@@ -454,9 +454,11 @@ impl FastSurfaceCodeDecoder {
             }
             dp_flip[states - 1]
         } else {
-            // Greedy minimum-weight matching fallback for rare high-defect shots
+            // Minimum-weight greedy initialization + 2-opt pairwise / boundary-swap
+            // augmenting refinement for high-defect shots (m > 14, e.g. Willow r=30).
+            // partner[i] = Some(j) if matched to defect j, None if matched to boundary.
+            let mut partner: Vec<Option<usize>> = vec![None; m];
             let mut used = vec![false; m];
-            let mut total_flip = false;
             for i in 0..m {
                 if used[i] {
                     continue;
@@ -473,9 +475,93 @@ impl FastSurfaceCodeDecoder {
                 }
                 if let Some(j) = best_j {
                     used[j] = true;
-                    total_flip ^= self.flip[u][defects[j]];
-                } else {
-                    total_flip ^= self.b_flip[u];
+                    partner[i] = Some(j);
+                    partner[j] = Some(i);
+                }
+            }
+
+            // 2-opt weight-reducing swaps until local minimum (converges in 2-4 passes)
+            for _ in 0..8 {
+                let mut improved = false;
+                for i in 0..m {
+                    for j in (i + 1)..m {
+                        if partner[i] == Some(j) {
+                            // Check if splitting (i, j) both to boundary is cheaper
+                            let cur = self.dist[defects[i]][defects[j]];
+                            let alt = self.b_dist[defects[i]] + self.b_dist[defects[j]];
+                            if alt + 1e-5 < cur {
+                                partner[i] = None;
+                                partner[j] = None;
+                                improved = true;
+                            }
+                            continue;
+                        }
+                        match (partner[i], partner[j]) {
+                            (None, None) => {
+                                let cur = self.b_dist[defects[i]] + self.b_dist[defects[j]];
+                                let alt = self.dist[defects[i]][defects[j]];
+                                if alt + 1e-5 < cur {
+                                    partner[i] = Some(j);
+                                    partner[j] = Some(i);
+                                    improved = true;
+                                }
+                            }
+                            (Some(pi), None) => {
+                                let cur = self.dist[defects[i]][defects[pi]] + self.b_dist[defects[j]];
+                                let alt = self.dist[defects[i]][defects[j]] + self.b_dist[defects[pi]];
+                                if alt + 1e-5 < cur {
+                                    partner[pi] = None;
+                                    partner[i] = Some(j);
+                                    partner[j] = Some(i);
+                                    improved = true;
+                                }
+                            }
+                            (None, Some(pj)) => {
+                                let cur = self.b_dist[defects[i]] + self.dist[defects[j]][defects[pj]];
+                                let alt = self.dist[defects[i]][defects[j]] + self.b_dist[defects[pj]];
+                                if alt + 1e-5 < cur {
+                                    partner[pj] = None;
+                                    partner[i] = Some(j);
+                                    partner[j] = Some(i);
+                                    improved = true;
+                                }
+                            }
+                            (Some(pi), Some(pj)) if pi != j && pj != i => {
+                                let cur = self.dist[defects[i]][defects[pi]]
+                                    + self.dist[defects[j]][defects[pj]];
+                                let alt1 = self.dist[defects[i]][defects[j]]
+                                    + self.dist[defects[pi]][defects[pj]];
+                                let alt2 = self.dist[defects[i]][defects[pj]]
+                                    + self.dist[defects[j]][defects[pi]];
+                                if alt1 + 1e-5 < cur && alt1 <= alt2 {
+                                    partner[i] = Some(j);
+                                    partner[j] = Some(i);
+                                    partner[pi] = Some(pj);
+                                    partner[pj] = Some(pi);
+                                    improved = true;
+                                } else if alt2 + 1e-5 < cur {
+                                    partner[i] = Some(pj);
+                                    partner[pj] = Some(i);
+                                    partner[j] = Some(pi);
+                                    partner[pi] = Some(j);
+                                    improved = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !improved {
+                    break;
+                }
+            }
+
+            let mut total_flip = false;
+            for i in 0..m {
+                match partner[i] {
+                    None => total_flip ^= self.b_flip[defects[i]],
+                    Some(j) if i < j => total_flip ^= self.flip[defects[i]][defects[j]],
+                    _ => {}
                 }
             }
             total_flip
