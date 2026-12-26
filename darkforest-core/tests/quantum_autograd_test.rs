@@ -2035,3 +2035,58 @@ fn fast_slow_3q_lut_tracks_drifting_correlated_crosstalk() {
         "adaptive 4-byte LUT LER ({adaptive_ler:.4}) should be << static LUT ({static_ler:.4})"
     );
 }
+
+#[test]
+fn syndrome_only_5q_tracker_adapts_without_calibration_shots() {
+    use darkforest_core::quantum::{
+        drifting_5q_noise_schedule, syndrome_5q, Fast5QubitLUTDecoder, SyndromeOnly5QTracker,
+    };
+
+    let total_windows = 45usize;
+    let shots_per_window = 600u32;
+
+    let static_mwpm = Fast5QubitLUTDecoder::minimum_weight();
+    let mut adaptive_lut = Fast5QubitLUTDecoder::minimum_weight();
+    let mut slow_loop = SyndromeOnly5QTracker::new(0.25, 10).unwrap();
+
+    let mut static_errs = 0u64;
+    let mut adaptive_errs = 0u64;
+    let mut total_shots = 0u64;
+
+    for t in 0..total_windows {
+        let regime = drifting_5q_noise_schedule(t, total_windows);
+        let p32 = regime.error_probs_32();
+
+        // Live QEC cycles: we evaluate held-out logical errors BEFORE slow loop updates,
+        // and feed ONLY the 4-bit stabilizer syndromes (ZERO data-qubit info!) to the slow loop.
+        let err_counts = sample_shots(&p32, shots_per_window, 50_000 + t as u64);
+        let mut syn_counts = [0u32; 16];
+
+        for (e, &cnt) in err_counts.iter().enumerate() {
+            if cnt == 0 {
+                continue;
+            }
+            let bits = e as u8;
+            syn_counts[syndrome_5q(bits)] += cnt;
+
+            if static_mwpm.decode(bits) != 0 {
+                static_errs += cnt as u64;
+            }
+            if adaptive_lut.decode(bits) != 0 {
+                adaptive_errs += cnt as u64;
+            }
+            total_shots += cnt as u64;
+        }
+
+        let new_lut = slow_loop.observe_syndromes_and_update(&syn_counts).unwrap();
+        adaptive_lut.update_lut(new_lut);
+    }
+
+    let static_ler = (static_errs as f64) / (total_shots as f64);
+    let adaptive_ler = (adaptive_errs as f64) / (total_shots as f64);
+
+    assert!(
+        adaptive_ler < static_ler * 0.72,
+        "syndrome-only adaptive 16-byte LUT LER ({adaptive_ler:.4}) should beat static MWPM ({static_ler:.4})"
+    );
+}

@@ -50,6 +50,10 @@ name = "track_3q_qec_drift"
 path = "src/bin/track_3q_qec_drift.rs"
 
 [[bin]]
+name = "syndrome_only_qec_drift"
+path = "src/bin/syndrome_only_qec_drift.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 
