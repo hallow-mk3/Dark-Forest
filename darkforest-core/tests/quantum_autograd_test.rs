@@ -2090,3 +2090,306 @@ fn syndrome_only_5q_tracker_adapts_without_calibration_shots() {
         "syndrome-only adaptive 16-byte LUT LER ({adaptive_ler:.4}) should beat static MWPM ({static_ler:.4})"
     );
 }
+
+#[test]
+fn inhomogeneous_syndrome_autograd_matches_finite_diff() {
+    use darkforest_core::quantum::differentiable_inhomogeneous_syndrome_probs;
+
+    let pq_vals = [0.04f32, 0.22, 0.15, 0.06, 0.03];
+    let pp_vals = [0.02f32, 0.11, 0.03, 0.01];
+    let syn_counts: [u32; 16] = [
+        210, 14, 9, 18, 12, 11, 45, 7, 16, 4, 34, 6, 72, 8, 15, 5,
+    ];
+
+    let eval_loss = |pq: &[f32; 5], pp: &[f32; 4]| -> f32 {
+        no_grad(|| {
+            let vq = [
+                scalar(pq[0]),
+                scalar(pq[1]),
+                scalar(pq[2]),
+                scalar(pq[3]),
+                scalar(pq[4]),
+            ];
+            let vp = [scalar(pp[0]), scalar(pp[1]), scalar(pp[2]), scalar(pp[3])];
+            let probs = differentiable_inhomogeneous_syndrome_probs(&vq, &vp).unwrap();
+            shot_nll_loss(&probs, &syn_counts).unwrap().tensor().get(0)
+        })
+    };
+
+    let vq = [
+        scalar(pq_vals[0]),
+        scalar(pq_vals[1]),
+        scalar(pq_vals[2]),
+        scalar(pq_vals[3]),
+        scalar(pq_vals[4]),
+    ];
+    let vp = [
+        scalar(pp_vals[0]),
+        scalar(pp_vals[1]),
+        scalar(pp_vals[2]),
+        scalar(pp_vals[3]),
+    ];
+    let probs = differentiable_inhomogeneous_syndrome_probs(&vq, &vp).unwrap();
+    let loss = shot_nll_loss(&probs, &syn_counts).unwrap();
+    loss.backward();
+
+    let eps = 1e-3f32;
+    for k in 0..5 {
+        let mut p_plus = pq_vals;
+        let mut p_minus = pq_vals;
+        p_plus[k] += eps;
+        p_minus[k] -= eps;
+        let fd = (eval_loss(&p_plus, &pp_vals) - eval_loss(&p_minus, &pp_vals)) / (2.0 * eps);
+        let ag = vq[k].grad()[0];
+        assert!(
+            (ag - fd).abs() < 2e-2,
+            "qubit {k} grad mismatch: autograd={ag:.5}, fd={fd:.5}"
+        );
+    }
+    for k in 0..4 {
+        let mut p_plus = pp_vals;
+        let mut p_minus = pp_vals;
+        p_plus[k] += eps;
+        p_minus[k] -= eps;
+        let fd = (eval_loss(&pq_vals, &p_plus) - eval_loss(&pq_vals, &p_minus)) / (2.0 * eps);
+        let ag = vp[k].grad()[0];
+        assert!(
+            (ag - fd).abs() < 2e-2,
+            "pair {k} grad mismatch: autograd={ag:.5}, fd={fd:.5}"
+        );
+    }
+}
+
+#[test]
+fn self_healing_syndrome_to_pulse_qec_beats_decoder_only() {
+    use darkforest_core::quantum::{
+        drifting_5q_tls_schedule, syndrome_5q, train_self_healing_pulse_compiler,
+        Fast5QubitLUTDecoder, InhomogeneousNoise5Q, QubitTlsOperators, SelfHealingQECSystem,
+        SyndromeOnlyPerQubitTracker,
+    };
+
+    let ops = QubitTlsOperators::new_x_gate(10, 0.12).unwrap();
+    let compiler = train_self_healing_pulse_compiler(&ops, 32, 110, 42).unwrap();
+    let naive_pulses = ops.naive_x_pulses().unwrap();
+
+    let total_windows = 36usize;
+    let shots_per_window = 500u32;
+
+    let static_mwpm = Fast5QubitLUTDecoder::minimum_weight();
+    let mut dec_only_lut = Fast5QubitLUTDecoder::minimum_weight();
+    let mut dec_only_tracker = SyndromeOnlyPerQubitTracker::new(0.28, 12).unwrap();
+    let mut self_heal = SelfHealingQECSystem::new(compiler, &ops, 0.28, 12, 0.085).unwrap();
+
+    let mut errs_static = 0u64;
+    let mut errs_dec_only = 0u64;
+    let mut errs_self_heal = 0u64;
+    let mut total_shots = 0u64;
+    let mut total_recompiles = 0usize;
+
+    for t in 0..total_windows {
+        let chip = drifting_5q_tls_schedule(t, total_windows);
+
+        let mut p_static = [0.0f32; 5];
+        let mut p_healed = [0.0f32; 5];
+        for k in 0..5 {
+            p_static[k] = ops
+                .evaluate_gate_infidelity(chip.qubits[k], &naive_pulses)
+                .unwrap();
+            p_healed[k] = ops
+                .evaluate_gate_infidelity(chip.qubits[k], &self_heal.active_pulses[k])
+                .unwrap();
+        }
+
+        let reg_static = InhomogeneousNoise5Q {
+            p_qubit: p_static,
+            p_pair: chip.p_pair,
+        };
+        let reg_healed = InhomogeneousNoise5Q {
+            p_qubit: p_healed,
+            p_pair: chip.p_pair,
+        };
+
+        let c_static = sample_shots(&reg_static.error_probs_32(), shots_per_window, 71_000 + t as u64);
+        let mut syn_dec = [0u32; 16];
+        for (e, &cnt) in c_static.iter().enumerate() {
+            if cnt == 0 {
+                continue;
+            }
+            let bits = e as u8;
+            syn_dec[syndrome_5q(bits)] += cnt;
+            if static_mwpm.decode(bits) != 0 {
+                errs_static += cnt as u64;
+            }
+            if dec_only_lut.decode(bits) != 0 {
+                errs_dec_only += cnt as u64;
+            }
+        }
+
+        let c_heal = sample_shots(&reg_healed.error_probs_32(), shots_per_window, 81_000 + t as u64);
+        let mut syn_heal = [0u32; 16];
+        for (e, &cnt) in c_heal.iter().enumerate() {
+            if cnt == 0 {
+                continue;
+            }
+            let bits = e as u8;
+            syn_heal[syndrome_5q(bits)] += cnt;
+            if self_heal.fast_decoder.decode(bits) != 0 {
+                errs_self_heal += cnt as u64;
+            }
+        }
+
+        total_shots += shots_per_window as u64;
+
+        let new_lut = dec_only_tracker.observe_syndromes_and_update(&syn_dec).unwrap();
+        dec_only_lut.update_lut(new_lut);
+
+        let report = self_heal.observe_and_heal(&syn_heal, &ops).unwrap();
+        total_recompiles += report.recompiled_qubits.len();
+    }
+
+    let ler_static = (errs_static as f64) / (total_shots as f64);
+    let ler_dec = (errs_dec_only as f64) / (total_shots as f64);
+    let ler_heal = (errs_self_heal as f64) / (total_shots as f64);
+
+    assert!(total_recompiles > 0, "expected live syndrome-triggered pulse recompilations");
+    assert!(
+        ler_heal < ler_static * 0.50,
+        "self-healing QEC LER ({ler_heal:.4}) should cut static MWPM ({ler_static:.4}) by >2x"
+    );
+    assert!(
+        ler_heal < ler_dec * 0.65,
+        "self-healing QEC LER ({ler_heal:.4}) should significantly beat decoder-only adaptive ({ler_dec:.4})"
+    );
+}
+
+#[test]
+fn surface_code_3d_dem_autograd_matches_finite_diff() {
+    use darkforest_core::quantum::{differentiable_dem_moment_loss, SurfaceCode3DDem};
+
+    let dem = SurfaceCode3DDem::rotated_d3(2);
+    let n_edges = dem.edges.len();
+    let true_p: Vec<f32> = (0..n_edges)
+        .map(|i| 0.03 + 0.08 * ((i % 5) as f32) / 4.0)
+        .collect();
+    let shots = dem.sample_shots(&true_p, 800, 99_001);
+    let masks: Vec<u64> = shots.iter().map(|&(m, _)| m).collect();
+    let (emp_mu, emp_corrs) = dem.empirical_moments(&masks);
+
+    let test_p: Vec<f32> = (0..n_edges)
+        .map(|i| 0.05 + 0.04 * ((i % 3) as f32))
+        .collect();
+
+    let eval_loss = |p: &[f32]| -> f32 {
+        no_grad(|| {
+            let vals: Vec<Value> = p.iter().map(|&v| scalar(v)).collect();
+            differentiable_dem_moment_loss(&dem, &vals, &emp_mu, &emp_corrs)
+                .unwrap()
+                .tensor()
+                .get(0)
+        })
+    };
+
+    let vals: Vec<Value> = test_p.iter().map(|&v| scalar(v)).collect();
+    let loss = differentiable_dem_moment_loss(&dem, &vals, &emp_mu, &emp_corrs).unwrap();
+    loss.backward();
+
+    let eps = 1e-3f32;
+    // Check a representative spread across space-like, time-like, and diagonal hook edges
+    for &idx in &[0usize, 4, 10, n_edges - 8, n_edges - 1] {
+        let mut p_plus = test_p.clone();
+        let mut p_minus = test_p.clone();
+        p_plus[idx] += eps;
+        p_minus[idx] -= eps;
+        let fd = (eval_loss(&p_plus) - eval_loss(&p_minus)) / (2.0 * eps);
+        let ag = vals[idx].grad()[0];
+        assert!(
+            (ag - fd).abs() < 2e-3,
+            "3D DEM edge {idx} grad mismatch: autograd={ag:.6}, fd={fd:.6}"
+        );
+    }
+}
+
+#[test]
+fn surface_code_3d_calibration_free_tracker_beats_static_mwpm() {
+    use darkforest_core::quantum::{
+        drifting_surface_code_3d_schedule, FastSurfaceCodeDecoder, SurfaceCode3DDem,
+        SurfaceCode3DTracker,
+    };
+
+    let dem = SurfaceCode3DDem::rotated_d3(3);
+    let uniform_p = vec![0.02f32; dem.edges.len()];
+    let static_dec = FastSurfaceCodeDecoder::from_edge_probs(&dem, &uniform_p);
+    let mut adaptive_dec = FastSurfaceCodeDecoder::from_edge_probs(&dem, &uniform_p);
+    let mut tracker = SurfaceCode3DTracker::new(0.25, 14).unwrap();
+
+    let total_windows = 24usize;
+    let shots_per_window = 900u32;
+    let mut errs_static = 0u64;
+    let mut errs_adapt = 0u64;
+
+    for t in 0..total_windows {
+        let true_p = drifting_surface_code_3d_schedule(&dem, t, total_windows);
+        let shots = dem.sample_shots(&true_p, shots_per_window, 130_000 + t as u64);
+        let mut masks = Vec::with_capacity(shots.len());
+        for &(m, flip) in &shots {
+            masks.push(m);
+            if static_dec.decode(m) != flip {
+                errs_static += 1;
+            }
+            if adaptive_dec.decode(m) != flip {
+                errs_adapt += 1;
+            }
+        }
+        let (inferred_p, _) = tracker.observe_detectors_and_update(&dem, &masks).unwrap();
+        adaptive_dec.update_weights(&dem, &inferred_p);
+    }
+
+    assert!(
+        (errs_adapt as f64) < (errs_static as f64) * 0.78,
+        "3D surface code adaptive DEM ({errs_adapt}) should significantly beat static MWPM ({errs_static})"
+    );
+}
+
+#[test]
+fn awg_hardware_export_and_syndrome_log_roundtrip() {
+    use darkforest_core::quantum::{
+        CompiledAwgWaveform, HardwarePulseConfig, QubitTlsOperators, SyndromeLogDataset,
+    };
+
+    let ops = QubitTlsOperators::new_x_gate(8, 0.12).unwrap();
+    let naive = ops.naive_x_pulses().unwrap();
+    let cfg = HardwarePulseConfig {
+        sample_rate_ghz: 2.0,
+        dac_bits: 14,
+        max_amplitude: 6.0,
+        if_freq_ghz: 0.125,
+        slice_duration_ns: 4.0,
+        cryo_preemphasis_tau_ns: Some(0.5),
+    };
+
+    let wf = CompiledAwgWaveform::compile_from_pulses(&naive, cfg).unwrap();
+    assert_eq!(wf.num_samples, 8 * 8); // 8 slices * (4 ns * 2 GS/s)
+    let max_code = (1i16 << 13) - 1;
+    assert!(wf.i_dac.iter().all(|&c| c.abs() <= max_code));
+    assert!(wf.q_dac.iter().all(|&c| c.abs() <= max_code));
+    assert_eq!(wf.interleaved_iq_dma_i16().len(), wf.num_samples * 2);
+
+    let qick = wf.to_qick_json(0, Some(1)).unwrap();
+    assert!(qick.contains("qick_rfsoc_v1"));
+    let opx = wf.to_opx_json("qubit0", "x180").unwrap();
+    assert!(opx.contains("qm_opx_qua_v1"));
+    let qiskit = wf.to_qiskit_pulse_json(0, "x").unwrap();
+    assert!(qiskit.contains("qiskit_openpulse_v1"));
+
+    // Stim .01 ASCII & .b8 binary syndrome log roundtrip
+    let ascii = "# comment\n1001000000000001\n0100100000000010\n";
+    let ds = SyndromeLogDataset::from_01_ascii(ascii, 16).unwrap();
+    assert_eq!(ds.shots.len(), 2);
+    assert_eq!(ds.shots[0], 0b1000_0000_0000_1001u64);
+    assert_eq!(ds.shots[1], 0b0100_0000_0001_0010u64);
+
+    let b8 = ds.to_b8_bytes();
+    assert_eq!(b8.len(), 4);
+    let ds2 = SyndromeLogDataset::from_b8_bytes(&b8, 16).unwrap();
+    assert_eq!(ds.shots, ds2.shots);
+}

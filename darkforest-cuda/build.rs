@@ -148,6 +148,7 @@ fn main() {
         "attention_fused.cu",
         "bf16_cast.cu",
         "quantization.cu",
+        "quantum_adjoint.cu",
     ];
 
     for kernel in &kernels {

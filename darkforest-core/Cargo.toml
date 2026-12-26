@@ -8,6 +8,7 @@ repository = "https://github.com/your-org/darkforest"
 keywords = ["quantum-computing", "autograd", "rust", "open-quantum-systems", "lindblad"]
 categories = ["science", "simulation"]
 edition = "2021"
+autobins = false
 
 [[bin]]
 name = "learn_quantum_hardware"
@@ -54,6 +55,14 @@ name = "syndrome_only_qec_drift"
 path = "src/bin/syndrome_only_qec_drift.rs"
 
 [[bin]]
+name = "self_healing_qec"
+path = "src/bin/self_healing_qec.rs"
+
+[[bin]]
+name = "surface_code_3d_drift"
+path = "src/bin/surface_code_3d_drift.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 
@@ -82,8 +91,17 @@ name = "darkforest_cli"
 path = "src/bin/darkforest_cli.rs"
 
 [[bin]]
+name = "bench_paged_inference"
+path = "src/bin/bench_paged_inference.rs"
+
+[[bin]]
 name = "bench_sequence_limit"
 path = "src/bin/bench_sequence_limit.rs"
+required-features = ["cuda"]
+
+[[bin]]
+name = "bench_quantum_cuda"
+path = "src/bin/bench_quantum_cuda.rs"
 required-features = ["cuda"]
 
 [dependencies]

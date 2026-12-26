@@ -16,6 +16,7 @@ pub mod distortion;
 pub mod drift_loop;
 pub mod experiment_design;
 pub mod expm;
+pub mod hardware_export;
 pub mod hardware_io;
 pub mod lindblad;
 pub mod measurement;
@@ -31,6 +32,8 @@ pub mod pulse;
 pub mod qec;
 pub mod qec_5q_syndrome;
 pub mod rb;
+pub mod self_healing_qec;
+pub mod surface_code_3d;
 
 pub use adjoint::{
     lindblad_evolve_adjoint, lindblad_evolve_adjoint_batch, lindblad_evolve_driven_adjoint,
@@ -52,6 +55,7 @@ pub use experiment_design::{
     CandidateExperiment,
 };
 pub use expm::{unitary_evolve_expm_adjoint, unitary_from_hamiltonian};
+pub use hardware_export::{CompiledAwgWaveform, HardwarePulseConfig, SyndromeLogDataset};
 pub use hardware_io::{
     learn_hardware_physics_from_dataset, synthesize_2q_entangling_gate,
     synthesize_non_markovian_gate, DiscoveredPhysicsReport, HardwareDataset, ShotRecord,
@@ -106,4 +110,14 @@ pub use qec_5q_syndrome::{
 pub use rb::{
     estimate_epg_from_survival, evaluate_non_markovian_sequence, naive_gate_pulses,
     sample_rb_sequence, NativeGate, UniversalCompilerCheckpoint, UniversalGateCompiler,
+};
+pub use self_healing_qec::{
+    differentiable_inhomogeneous_syndrome_probs, drifting_5q_tls_schedule,
+    train_self_healing_pulse_compiler, ChipPhysicalState5Q, HealingStepReport,
+    InhomogeneousNoise5Q, QubitTlsOperators, QubitTlsState, SelfHealingQECSystem,
+    SyndromeOnlyPerQubitTracker,
+};
+pub use surface_code_3d::{
+    differentiable_dem_moment_loss, drifting_surface_code_3d_schedule, DemEdge, DemEdgeKind,
+    FastSurfaceCodeDecoder, SurfaceCode3DDem, SurfaceCode3DTracker, BOUNDARY_NODE,
 };

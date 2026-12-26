@@ -1593,4 +1593,91 @@ pub fn cuda_paged_copy_row_f32_to_bf16(
     Err(anyhow::Error::msg("CUDA kernels not compiled"))
 }
 
+/// Batched f64 (complex128) Lindblad RK4 forward or Heisenberg-adjoint evolution on GPU.
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_lindblad_batch_rk4_f64(
+    rho_re: &[f64],
+    rho_im: &[f64],
+    h_re: &[f64],
+    h_im: &[f64],
+    l_re: &[f64],
+    l_im: &[f64],
+    gammas: &[f64],
+    batch: usize,
+    d: usize,
+    dt: f64,
+    steps: usize,
+    is_adjoint: bool,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let dd = d * d;
+    let total = batch * dd;
+    if rho_re.len() != total || rho_im.len() != total {
+        return Err(anyhow::anyhow!(
+            "rho_re/im len must equal batch*d*d ({total})"
+        ));
+    }
+    if h_re.len() != dd || h_im.len() != dd {
+        return Err(anyhow::anyhow!("h_re/im len must equal d*d ({dd})"));
+    }
+    let n_jump = gammas.len();
+    if l_re.len() != n_jump * dd || l_im.len() != n_jump * dd {
+        return Err(anyhow::anyhow!(
+            "l_re/im len must equal n_jump*d*d ({})",
+            n_jump * dd
+        ));
+    }
+
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn launch_lindblad_batch_rk4_f64(
+                host_rho_re: *const f64,
+                host_rho_im: *const f64,
+                host_h_re: *const f64,
+                host_h_im: *const f64,
+                host_l_re: *const f64,
+                host_l_im: *const f64,
+                host_gammas: *const f64,
+                n_jump: i32,
+                batch: i32,
+                d: i32,
+                dt: f64,
+                steps: i32,
+                is_adjoint: i32,
+                host_out_re: *mut f64,
+                host_out_im: *mut f64,
+            ) -> i32;
+        }
+        let mut out_re = vec![0.0f64; total];
+        let mut out_im = vec![0.0f64; total];
+        let rc = launch_lindblad_batch_rk4_f64(
+            rho_re.as_ptr(),
+            rho_im.as_ptr(),
+            h_re.as_ptr(),
+            h_im.as_ptr(),
+            if n_jump > 0 { l_re.as_ptr() } else { std::ptr::null() },
+            if n_jump > 0 { l_im.as_ptr() } else { std::ptr::null() },
+            if n_jump > 0 { gammas.as_ptr() } else { std::ptr::null() },
+            n_jump as i32,
+            batch as i32,
+            d as i32,
+            dt,
+            steps as i32,
+            if is_adjoint { 1 } else { 0 },
+            out_re.as_mut_ptr(),
+            out_im.as_mut_ptr(),
+        );
+        if rc != 0 {
+            return Err(anyhow::anyhow!("launch_lindblad_batch_rk4_f64 failed ({rc})"));
+        }
+        return Ok((out_re, out_im));
+    }
+
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (dt, steps, is_adjoint);
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}
+
 

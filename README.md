@@ -58,6 +58,10 @@ Real superconducting qubits couple to unobserved microscopic **Two-Level System 
 - **End-to-End Autonomous QPU Stabilizer (`autonomous_qpu_stabilizer`)**: Takes **raw 1,000-shot noisy measurements** → neural observer → neural pulse compiler → **`0.987–0.989` exact Haar fidelity** in **`25.1–34.5 µs`** from a **`22.5 KB`** checkpoint.
 
 - **2-Qubit Zero-Shot Neural Entangling Gate Compiler (`neural_2q_compiler`)**: Trained end-to-end across all 16 Pauli basis operators in `8×8` `Q0 ⊗ Q1 ⊗ Spectator-TLS` space; compiles 4-channel `CZ` gates for unseen crosstalk + TLS in **`26.0 µs`** (**~75,000× faster than 2Q GRAPE**, `16.7 KB` checkpoint, up to **`0.9584`** exact 2Q Haar fidelity).
+- **Closed-Loop "Syndrome-to-Pulse" Self-Healing QEC (`self_healing_qec`)**: Observes **only live 4-bit stabilizer syndromes** (zero data-qubit calibration, zero QPU pauses), updates a 16-byte fast LUT immediately, and triggers `NeuralQuantumController` (**`30.6 µs/qubit`**) to physically decouple drifting hidden TLS defects (`27.37%` → `2.68%` gate infidelity, **10.2× lower**). Cuts 5-qubit logical error rate from **`3.07%` (Static MWPM) → `1.92%` (Decoder-Only) → `0.74%` (Self-Healing QEC, 4.15× lower)**.
+- **Calibration-Free 3D Space-Time Rotated Surface Code (`surface_code_3d_drift`)**: Scales to `d = 3` rotated surface code (9 data + 4 Z-stabilizers × 3 noisy rounds = 16 space-time detectors, 57 DEM edges: space-like data, time-like measurement, and diagonal hook errors) via exact **`O(|E|)` analytical detector-correlation autograd** (no $2^n$ blowup) + **`274 ns/shot` exact 3D MWPM**, cutting logical error rate from **`24.25%` → `16.03%`** (Oracle: `14.56%`) with zero calibration shots.
+- **AWG / FPGA Hardware Control-Plane & Real QPU Log Loader (`hardware_export`)**: Compiles `(u_x, u_y, u_z)` pulses to 14/16-bit IQ-modulated, cryogenic-pre-distorted DAC waveforms with native **QICK/RFSoC**, **Quantum Machines OPX/QUA**, **Qiskit OpenPulse**, and interleaved `[i16]` DMA exports, plus Stim/Google `.01`/`.b8`/JSON syndrome stream loaders.
+- **CUDA Batched `f64` Lindblad Forward & Heisenberg Adjoint (`bench_quantum_cuda`)**: Native `sm_120` (RTX 5070) complex128 CUDA kernel scaling from `4×4` (2-body) to **`64×64` (6-body, `65.7 ms` Fwd+Adj, `Tr(ρ) = 1.0000000`, `< 3e-8` CPU parity)**.
 - **Differentiable Neural QEC Syndrome Decoder (`neural_qec_decoder`)**: Trained directly through a 3-qubit CPTP density-matrix QEC cycle; lifts logical fidelity under dual-pair correlated crosstalk bursts from **`0.8000` (Majority-Vote LUT) → `0.9733`** (**7.5× fewer logical errors**).
 - **Stiff Padé(6,6) `expm` + Fréchet Adjoint & Error Mitigation**: Unconditionally unitary `expm` propagator (`U† U = I` to `1e-14`) with exact `D_exp(A†)[G]` Fréchet adjoint, plus differentiable **Probabilistic Error Cancellation (PEC)** and **Richardson Zero-Noise Extrapolation (ZNE)**.
 
@@ -81,10 +85,19 @@ Running `randomized_benchmarking_tls` compiles `{X, Y, H, SX}` in **`20.7 µs/ga
 ## Try It in 60 Seconds
 
 ```bash
-# 1. Verify all 26 Quantum + AI autograd & finite-difference tests
+# 1. Verify all 34 Quantum + AI autograd & finite-difference tests
 cargo test --release -p darkforest-core --test quantum_autograd_test
 
-# 2. 2-Qubit Zero-Shot Neural Entangling Gate Compiler (26 µs CZ under TLS)
+# 2. Closed-Loop Syndrome-to-Pulse Self-Healing QEC (4.15x lower LER, 30.6 µs live pulse heal)
+cargo run --release -p darkforest-core --bin self_healing_qec
+
+# 3. Calibration-Free 3D Space-Time Rotated Surface Code (d=3, R=3, 274 ns/shot exact MWPM)
+cargo run --release -p darkforest-core --bin surface_code_3d_drift
+
+# 4. CUDA Batched f64 Lindblad Adjoint Benchmark (4x4 through 64x64 on GPU)
+cargo run --release -p darkforest-core --features cuda --bin bench_quantum_cuda
+
+# 5. 2-Qubit Zero-Shot Neural Entangling Gate Compiler (26 µs CZ under TLS)
 cargo run --release -p darkforest-core --bin neural_2q_compiler
 
 # 3. Differentiable Neural QEC Syndrome Decoder under correlated crosstalk
