@@ -403,11 +403,18 @@ impl FastSurfaceCodeDecoder {
     /// the predicted logical observable flip (`true` = apply logical correction).
     pub fn decode(&self, det_mask: u64) -> bool {
         let mut defects = Vec::new();
-        for i in 0..self.num_detectors {
+        for i in 0..self.num_detectors.min(64) {
             if ((det_mask >> i) & 1) != 0 {
                 defects.push(i);
             }
         }
+        self.decode_defects(&defects)
+    }
+
+    /// Decode an arbitrary-size 3D detector graph (`num_detectors` can exceed 64,
+    /// e.g. 124 detectors for Google Willow `d=3, r=30`) from a slice of fired
+    /// detector indices.
+    pub fn decode_defects(&self, defects: &[usize]) -> bool {
         let m = defects.len();
         if m == 0 {
             return false;

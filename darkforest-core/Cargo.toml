@@ -63,6 +63,14 @@ name = "surface_code_3d_drift"
 path = "src/bin/surface_code_3d_drift.rs"
 
 [[bin]]
+name = "replay_google_willow"
+path = "src/bin/replay_google_willow.rs"
+
+[[bin]]
+name = "bench_ai_delta_memory"
+path = "src/bin/bench_ai_delta_memory.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

@@ -5,6 +5,7 @@
 //! and parameter-efficient fine-tuning (LoRA / QLoRA) with zero-latency weight merging.
 
 pub mod config;
+pub mod delta_memory;
 pub mod generate;
 pub mod holographic;
 pub mod kv_cache;
@@ -15,6 +16,7 @@ pub mod static_gpt2;
 pub mod tokenizer;
 
 pub use config::EngineConfig;
+pub use delta_memory::{DeltaMemoryCache, DeltaMemoryConfig, DifferentiableDeltaMemoryCell};
 pub use generate::{
     argmax, generate, generate_static, generate_static_fast, sample_next_token, sample_next_token_slice,
     sample_next_token_slice_with_context, GenerationReport, SamplerConfig, StopReason,

@@ -27,6 +27,9 @@ benchmark/*.json
 *.log
 logs/
 
+# Downloaded public QPU hardware datasets (re-fetch via scripts/fetch_google_willow_d3.py)
+data/google_willow*/
+
 # OS
 .DS_Store
 Thumbs.db
