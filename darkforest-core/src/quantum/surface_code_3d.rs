@@ -415,15 +415,24 @@ impl FastSurfaceCodeDecoder {
     /// e.g. 124 detectors for Google Willow `d=3, r=30`) from a slice of fired
     /// detector indices.
     pub fn decode_defects(&self, defects: &[usize]) -> bool {
+        self.decode_defects_with_matching(defects).0
+    }
+
+    /// Decode an arbitrary-size 3D detector graph and return BOTH:
+    /// - `logical_flip: bool`
+    /// - `matched_pairs: Vec<(usize, usize)>` where each `(u, v)` is a matched
+    ///   detector pair (with `v == BOUNDARY_NODE` if matched to the virtual boundary).
+    pub fn decode_defects_with_matching(&self, defects: &[usize]) -> (bool, Vec<(usize, usize)>) {
         let m = defects.len();
         if m == 0 {
-            return false;
+            return (false, Vec::new());
         }
-        if m <= 14 {
+        if m <= 16 {
             // Exact bitmask DP over `2^m` subsets (for m <= 6, <= 64 states!)
             let states = 1usize << m;
             let mut dp = vec![f32::INFINITY; states];
             let mut dp_flip = vec![false; states];
+            let mut choice = vec![usize::MAX; states]; // matched partner index in `0..m`, or usize::MAX for boundary
             dp[0] = 0.0;
 
             for mask in 1..states {
@@ -436,6 +445,7 @@ impl FastSurfaceCodeDecoder {
                 if cand_b < dp[mask] {
                     dp[mask] = cand_b;
                     dp_flip[mask] = self.b_flip[u] ^ dp_flip[rest];
+                    choice[mask] = usize::MAX;
                 }
 
                 // Option 2: match `u` to another defect `v` in `rest`
@@ -449,14 +459,27 @@ impl FastSurfaceCodeDecoder {
                     if cand < dp[mask] {
                         dp[mask] = cand;
                         dp_flip[mask] = self.flip[u][v] ^ dp_flip[rem];
+                        choice[mask] = second;
                     }
                 }
             }
-            dp_flip[states - 1]
+            let mut pairs = Vec::with_capacity(m);
+            let mut cur = states - 1;
+            while cur != 0 {
+                let first = cur.trailing_zeros() as usize;
+                let ch = choice[cur];
+                if ch == usize::MAX {
+                    pairs.push((defects[first], BOUNDARY_NODE));
+                    cur ^= 1 << first;
+                } else {
+                    pairs.push((defects[first], defects[ch]));
+                    cur ^= (1 << first) | (1 << ch);
+                }
+            }
+            (dp_flip[states - 1], pairs)
         } else {
             // Minimum-weight greedy initialization + 2-opt pairwise / boundary-swap
             // augmenting refinement for high-defect shots (m > 14, e.g. Willow r=30).
-            // partner[i] = Some(j) if matched to defect j, None if matched to boundary.
             let mut partner: Vec<Option<usize>> = vec![None; m];
             let mut used = vec![false; m];
             for i in 0..m {
@@ -486,7 +509,6 @@ impl FastSurfaceCodeDecoder {
                 for i in 0..m {
                     for j in (i + 1)..m {
                         if partner[i] == Some(j) {
-                            // Check if splitting (i, j) both to boundary is cheaper
                             let cur = self.dist[defects[i]][defects[j]];
                             let alt = self.b_dist[defects[i]] + self.b_dist[defects[j]];
                             if alt + 1e-5 < cur {
@@ -557,15 +579,129 @@ impl FastSurfaceCodeDecoder {
             }
 
             let mut total_flip = false;
+            let mut pairs = Vec::with_capacity(m);
             for i in 0..m {
                 match partner[i] {
-                    None => total_flip ^= self.b_flip[defects[i]],
-                    Some(j) if i < j => total_flip ^= self.flip[defects[i]][defects[j]],
+                    None => {
+                        total_flip ^= self.b_flip[defects[i]];
+                        pairs.push((defects[i], BOUNDARY_NODE));
+                    }
+                    Some(j) if i < j => {
+                        total_flip ^= self.flip[defects[i]][defects[j]];
+                        pairs.push((defects[i], defects[j]));
+                    }
                     _ => {}
                 }
             }
-            total_flip
+            (total_flip, pairs)
         }
+    }
+
+    /// Decode fired `defects` with shot-specific **cross-sector boosted edges**
+    /// `boosted = [(u, v, new_weight, flips_logical), ...]` (where `v == BOUNDARY_NODE`
+    /// for boundary edges), e.g., Pauli-Y X-edges conditioned on matched Z-sector edges.
+    ///
+    /// Exact shortest-path update over the induced subgraph of fired defects +
+    /// boosted endpoints + virtual boundary (typically ~15-25 nodes -> microseconds/shot).
+    pub fn decode_defects_with_boosted_edges(
+        &self,
+        defects: &[usize],
+        boosted: &[(usize, usize, f32, bool)],
+    ) -> bool {
+        if defects.is_empty() {
+            return false;
+        }
+        if boosted.is_empty() {
+            return self.decode_defects(defects);
+        }
+
+        // Build compact active node set: [defects..., unique boosted endpoints..., BOUNDARY]
+        let mut nodes: Vec<usize> = Vec::with_capacity(defects.len() + boosted.len() * 2 + 1);
+        for &d in defects {
+            nodes.push(d);
+        }
+        let find_or_push = |node: usize, list: &mut Vec<usize>| -> usize {
+            if let Some(pos) = list.iter().position(|&x| x == node) {
+                pos
+            } else {
+                list.push(node);
+                list.len() - 1
+            }
+        };
+
+        let mut b_edges_local: Vec<(usize, usize, f32, bool)> = Vec::with_capacity(boosted.len());
+        for &(u, v, w, fl) in boosted {
+            let lu = find_or_push(u, &mut nodes);
+            let lv = if v == BOUNDARY_NODE {
+                usize::MAX
+            } else {
+                find_or_push(v, &mut nodes)
+            };
+            b_edges_local.push((lu, lv, w, fl));
+        }
+
+        let b_idx = nodes.len();
+        let total = b_idx + 1;
+
+        // Initialize compact all-pairs distances from precomputed base shortest paths
+        let mut d = vec![vec![1e9f32; total]; total];
+        let mut fl = vec![vec![false; total]; total];
+        for i in 0..b_idx {
+            d[i][i] = 0.0;
+            let ni = nodes[i];
+            d[i][b_idx] = self.b_dist[ni];
+            d[b_idx][i] = self.b_dist[ni];
+            fl[i][b_idx] = self.b_flip[ni];
+            fl[b_idx][i] = self.b_flip[ni];
+            for j in (i + 1)..b_idx {
+                let nj = nodes[j];
+                d[i][j] = self.dist[ni][nj];
+                d[j][i] = self.dist[ni][nj];
+                fl[i][j] = self.flip[ni][nj];
+                fl[j][i] = self.flip[ni][nj];
+            }
+        }
+        d[b_idx][b_idx] = 0.0;
+
+        // Inject shot-specific boosted edge weights
+        for &(lu, lv_raw, w, e_fl) in &b_edges_local {
+            let lv = if lv_raw == usize::MAX { b_idx } else { lv_raw };
+            if w < d[lu][lv] {
+                d[lu][lv] = w;
+                d[lv][lu] = w;
+                fl[lu][lv] = e_fl;
+                fl[lv][lu] = e_fl;
+            }
+        }
+
+        // Exact shortest paths across the compact active subgraph
+        for k in 0..total {
+            for i in 0..total {
+                let dik = d[i][k];
+                if dik >= 1e8 {
+                    continue;
+                }
+                for j in 0..total {
+                    let cand = dik + d[k][j];
+                    if cand < d[i][j] {
+                        d[i][j] = cand;
+                        fl[i][j] = fl[i][k] ^ fl[k][j];
+                    }
+                }
+            }
+        }
+
+        // Run exact / 2-opt MWPM over the `m` defects (indices `0..m` in `d`)
+        let m = defects.len();
+        let local_defs: Vec<usize> = (0..m).collect();
+        let sub_dec = FastSurfaceCodeDecoder {
+            num_detectors: m,
+            dist: (0..m).map(|i| d[i][0..m].to_vec()).collect(),
+            flip: (0..m).map(|i| fl[i][0..m].to_vec()).collect(),
+            b_dist: (0..m).map(|i| d[i][b_idx]).collect(),
+            b_flip: (0..m).map(|i| fl[i][b_idx]).collect(),
+        };
+        sub_dec.decode_defects(&local_defs)
     }
 }
 

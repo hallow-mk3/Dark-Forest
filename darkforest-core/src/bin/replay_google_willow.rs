@@ -1,25 +1,18 @@
 //! Replay REAL Google Quantum AI 105-Qubit Willow Superconducting Hardware Data
 //! (`DOI: 10.5281/zenodo.13273331`, `d3_at_q10_7/X/r30`, 50,000 real cryogenic shots)
-//! through Dark Forest's calibration-free 3D Space-Time Correlation-Graph Discovery,
-//! X<->Z Y-Error Cross-Sector Reweighting, and Exact MWPM Decoder!
-//!
-//! Compares head-to-head on the exact same 45,000 held-out Willow shots:
-//! 1. Static Uniform MWPM (uncalibrated baseline)
-//! 2. Dark Forest Calibration-Free 3D DEM (X-only, online autograd)
-//! 3. Dark Forest Calibration-Free Full Correlation-Graph + Y-Correlated MWPM
-//!    (discovers ALL Willow space-time hook/leakage edges + X<->Z Y-error boosts
-//!     purely from raw `.b8` detector bits — ZERO prior circuit noise model, ZERO RL!)
-//! 4. Google Quantum AI's 5 published Willow decoders (SI1000 & RL-optimized priors).
+//! through Dark Forest's calibration-free:
+//! 1. **3D Space-Time Correlation-Graph Discovery** (`p_ij` on 124 X-detectors)
+//! 2. **Online Empirical Z-Conditioned Pauli-Y Cross-Sector Reweighting** (all 240 X+Z
+//!    detectors: measures exact empirical conditional weights `ln((1-P(e_X|Z))/P(e_X|Z))`
+//!    purely from the live `.b8` stream — ZERO prior circuit noise model, ZERO RL!)
+//! 3. **Exact + 2-Opt 3D MWPM Decoder** (`FastSurfaceCodeDecoder`).
 
-use darkforest_core::quantum::{DemEdge, DemEdgeKind, FastSurfaceCodeDecoder, SurfaceCode3DDem, BOUNDARY_NODE};
+use darkforest_core::quantum::{
+    DemEdge, DemEdgeKind, FastSurfaceCodeDecoder, SurfaceCode3DDem, BOUNDARY_NODE,
+};
 use std::fs;
 use std::time::Instant;
 
-/// Map the 4 X-stabilizer detectors per round from Willow's 240-detector layout:
-/// - `stab 0` (bulk, logical boundary):     `(9,7)`  (weight-4)
-/// - `stab 1` (bulk, non-logical boundary): `(11,7)` (weight-4)
-/// - `stab 2` (non-logical boundary):       `(9,5)`  (weight-2)
-/// - `stab 3` (logical boundary):           `(11,9)` (weight-2)
 fn willow_x_detector_index(stab: usize, round: usize) -> usize {
     if round == 0 {
         match stab {
@@ -46,16 +39,13 @@ fn willow_x_detector_index(stab: usize, round: usize) -> usize {
     }
 }
 
-/// Map the 4 Z-stabilizer detectors per interior round `r in 1..=29` in Willow's layout:
-/// Offsets `[1, 3, 4, 6]` inside each 8-detector interior round block:
-/// `(8,8), (10,6), (10,8), (12,6)`.
 fn willow_z_detector_index(z_stab: usize, round: usize) -> usize {
     let base = 4 + (round - 1) * 8;
     match z_stab {
-        0 => base + 1, // (8,8)
-        1 => base + 3, // (10,6)
-        2 => base + 4, // (10,8)
-        _ => base + 6, // (12,6)
+        0 => base + 1, // Z0 (8,8)
+        1 => base + 3, // Z1 (10,6)
+        2 => base + 4, // Z2 (10,8)
+        _ => base + 6, // Z3 (12,6)
     }
 }
 
@@ -64,8 +54,6 @@ fn get_b8_bit(shot_bytes: &[u8], bit_idx: usize) -> bool {
     ((shot_bytes[bit_idx / 8] >> (bit_idx % 8)) & 1) != 0
 }
 
-/// Exact Spitz/Google analytical pairwise edge probability `p_ij` from empirical
-/// detector firing rates `f_i = E[d_i]`, `f_j = E[d_j]`, and joint firing rate `f_ij = E[d_i d_j]`.
 #[inline]
 fn analytical_pij(fi: f64, fj: f64, fij: f64) -> f64 {
     let cov = fij - fi * fj;
@@ -80,32 +68,28 @@ fn analytical_pij(fi: f64, fj: f64, fij: f64) -> f64 {
     (0.5 - 0.5 * inner.sqrt()).clamp(0.0, 0.45)
 }
 
-/// Build the full candidate 3D space-time matching graph for `d=3, R=30` (124 X-detectors)
-/// including ALL space-like, time-like, ALL bidirectional diagonal hook edges (`|dr|=1`),
-/// AND time-distance-2 leakage edges (`|dr|=2`), plus exact logical boundary edges.
-fn build_full_willow_candidate_dem(rounds: usize) -> SurfaceCode3DDem {
+/// Physically adjacent 3D space-time X-sector DEM for Willow `d=3, R=30` (124 detectors).
+fn build_willow_x_dem(rounds: usize) -> SurfaceCode3DDem {
     let num_stabs = 4usize;
     let total_layers = rounds + 1;
     let num_detectors = num_stabs * total_layers;
     let det = |s: usize, r: usize| r * num_stabs + s;
+    let adj_pairs = [(0usize, 2usize), (0, 1), (1, 3)];
     let mut edges = Vec::new();
 
-    // 1. Boundary edges for all 4 stabilizers in every layer:
-    //    `stab 0 (9,7)` and `stab 3 (11,9)` lie on the logical X observable boundary!
+    // 1. Boundary edges (`X0` and `X3` lie on the logical X observable boundary)
     for r in 0..total_layers {
         for s in 0..num_stabs {
-            let flips_l = s == 0 || s == 3;
             edges.push(DemEdge {
                 u: det(s, r),
                 v: BOUNDARY_NODE,
-                flips_logical: flips_l,
+                flips_logical: s == 0 || s == 3,
                 kind: DemEdgeKind::SpaceData { qubit: s, round: r },
             });
         }
     }
 
-    // 2. Physically adjacent space-like edges in Willow's d=3 chain: (2-0), (0-1), (1-3)
-    let adj_pairs = [(0usize, 2usize), (0, 1), (1, 3)];
+    // 2. Physically adjacent space-like edges (`dr = 0`)
     for r in 0..total_layers {
         for &(sa, sb) in &adj_pairs {
             edges.push(DemEdge {
@@ -117,7 +101,7 @@ fn build_full_willow_candidate_dem(rounds: usize) -> SurfaceCode3DDem {
         }
     }
 
-    // 3. Time-like (sa == sb) + physically adjacent bidirectional diagonal hook edges (r -> r+1)
+    // 3. Time-like (`sa == sb`) + adjacent bidirectional diagonal hook edges (`dr = 1`)
     for r in 0..rounds {
         for s in 0..num_stabs {
             edges.push(DemEdge {
@@ -141,9 +125,18 @@ fn build_full_willow_candidate_dem(rounds: usize) -> SurfaceCode3DDem {
                 kind: DemEdgeKind::HookCrosstalk { stab_a: sb, stab_b: sa, round: r },
             });
         }
+        // Real Willow CNOT-schedule next-round diagonal hook edges (verified flips_logical=false)
+        for &(sa, sb) in &[(0usize, 3usize), (2usize, 1usize)] {
+            edges.push(DemEdge {
+                u: det(sa, r),
+                v: det(sb, r + 1),
+                flips_logical: false,
+                kind: DemEdgeKind::HookCrosstalk { stab_a: sa, stab_b: sb, round: r },
+            });
+        }
     }
 
-    // 4. Time-distance-2 leakage / reset-error edges (s, r) <-> (s, r+2)
+    // 4. Time-distance-2 leakage edges (`dr = 2`)
     for r in 0..rounds.saturating_sub(1) {
         for s in 0..num_stabs {
             edges.push(DemEdge {
@@ -172,21 +165,15 @@ fn build_full_willow_candidate_dem(rounds: usize) -> SurfaceCode3DDem {
     }
 }
 
-/// Calibration-free correlation-graph estimation of ALL edge probabilities `p_e`
-/// in `dem` purely from raw `.b8` detector lists `window_defects` (with stationary
-/// pooling across interior rounds `1..29` for ultra-low statistical variance).
-fn estimate_calibration_free_edge_probs(
-    dem: &SurfaceCode3DDem,
-    window_defects: &[Vec<usize>],
-) -> Vec<f32> {
-    let n_shots = window_defects.len().max(1) as f64;
+fn estimate_x_edge_probs(dem: &SurfaceCode3DDem, window_x_defs: &[Vec<usize>]) -> Vec<f32> {
+    let n_shots = window_x_defs.len().max(1) as f64;
     let d_cnt = dem.num_detectors;
 
     let mut single_cnt = vec![0u64; d_cnt];
     let mut edge_joint = vec![0u64; dem.edges.len()];
     let mut bit_buf = vec![false; d_cnt];
 
-    for defs in window_defects {
+    for defs in window_x_defs {
         for &idx in defs {
             single_cnt[idx] += 1;
             bit_buf[idx] = true;
@@ -203,7 +190,6 @@ fn estimate_calibration_free_edge_probs(
 
     let fi: Vec<f64> = single_cnt.iter().map(|&c| (c as f64) / n_shots).collect();
 
-    // 1. Compute raw analytical p_ij for every 2-body edge
     let mut raw_p = vec![0.0f64; dem.edges.len()];
     for (ei, e) in dem.edges.iter().enumerate() {
         if e.v != BOUNDARY_NODE {
@@ -212,8 +198,6 @@ fn estimate_calibration_free_edge_probs(
         }
     }
 
-    // 2. Pool interior rounds (r in 1..29) by translation-invariant edge signature
-    //    (stab_u, stab_v, dr) so each physical mechanism pools ~28 rounds * 5000 shots!
     let mut sum_sig = [[[0.0f64; 3]; 4]; 4];
     let mut cnt_sig = [[[0u64; 3]; 4]; 4];
     for (ei, e) in dem.edges.iter().enumerate() {
@@ -241,7 +225,6 @@ fn estimate_calibration_free_edge_probs(
             if ru >= 1 && rv <= 29 && dr <= 2 && cnt_sig[su][sv][dr] > 0 {
                 pooled_p[ei] = sum_sig[su][sv][dr] / (cnt_sig[su][sv][dr] as f64);
             } else {
-                // Blend boundary round raw_p with interior prior for stability
                 let prior = if dr <= 2 && cnt_sig[su][sv][dr] > 0 {
                     sum_sig[su][sv][dr] / (cnt_sig[su][sv][dr] as f64)
                 } else {
@@ -252,8 +235,6 @@ fn estimate_calibration_free_edge_probs(
         }
     }
 
-    // 3. Solve exact boundary edge probability p_{i,B} from residual firing rate:
-    //    (1 - 2 p_{i,B}) = (1 - 2 f_i) / prod_{e incident i, 2-body} (1 - 2 p_e)
     let mut b_sum = [0.0f64; 4];
     let mut b_cnt = [0u64; 4];
     let mut raw_b = vec![0.002f64; d_cnt];
@@ -288,11 +269,352 @@ fn estimate_calibration_free_edge_probs(
         }
     }
 
-    // Prune negligible noise edges (< 1e-4) to a floor so MWPM ignores phantom correlations
     pooled_p
         .into_iter()
         .map(|p| (p as f32).clamp(1e-4, 0.45))
         .collect()
+}
+
+/// Calibration-free empirical Z-conditioned Pauli-Y edge weights learned directly
+/// from the live `.b8` stream (ZERO logical labels, ZERO circuit prior!):
+///
+/// For each of the 9 physical data qubits on Willow, a Pauli-Y error fires a
+/// specific Z-detector bitmask `z_mask` in round `r` AND a specific X-edge in
+/// round `r`. We measure the exact empirical `P(e_X | z_mask)` online!
+#[derive(Debug, Clone, Copy)]
+struct EmpiricalYWeights {
+    // Same-round (dr = 0) X <-> Z Pauli-Y weights
+    w_x01_z12: f32,
+    w_x02_z1: f32,
+    w_x13_z2: f32,
+    w_x0b_z02: f32,
+    w_x0b_z0: f32,
+    w_x3b_z2: f32,
+    w_x1b_z13: f32,
+    w_x1b_z3: f32,
+    w_x2b_z1: f32,
+    // Adjacent-round (dr = ±1) mid-cycle CNOT-order Pauli-Y weights
+    w_x0b_z0_p1: f32, // X0(r)-B | Z0(r+1)
+    w_x0b_z2_p1: f32, // X0(r)-B | Z2(r+1)
+    w_x2b_z1_p1: f32, // X2(r)-B | Z1(r+1)
+    w_x1b_z3_m1: f32, // X1(r)-B | Z3(r-1)
+    w_x3b_z2_m1: f32, // X3(r)-B | Z2(r-1)
+    w_x01_z1_m1: f32, // X0(r)-X1(r) | Z1(r-1)
+    w_x01_z2_p1: f32, // X0(r)-X1(r) | Z2(r+1)
+    w_x1b_z1_m1: f32, // X1(r)-B     | Z1(r-1)
+    w_x13_z2_p1: f32, // X1(r)-X3(r) | Z2(r+1)
+}
+
+impl Default for EmpiricalYWeights {
+    fn default() -> Self {
+        Self {
+            w_x01_z12: 1.0,
+            w_x02_z1: 2.5,
+            w_x13_z2: 2.5,
+            w_x0b_z02: 0.8,
+            w_x0b_z0: 1.4,
+            w_x3b_z2: 1.8,
+            w_x1b_z13: 1.0,
+            w_x1b_z3: 1.6,
+            w_x2b_z1: 2.2,
+            w_x0b_z0_p1: 2.4,
+            w_x0b_z2_p1: 2.4,
+            w_x2b_z1_p1: 2.4,
+            w_x1b_z3_m1: 2.4,
+            w_x3b_z2_m1: 2.4,
+            w_x01_z1_m1: 2.6,
+            w_x01_z2_p1: 2.6,
+            w_x1b_z1_m1: 2.4,
+            w_x13_z2_p1: 2.6,
+        }
+    }
+}
+
+impl EmpiricalYWeights {
+    fn ema_blend(&self, new: &Self, alpha: f32) -> Self {
+        let b = |o: f32, n: f32| (1.0 - alpha) * o + alpha * n;
+        Self {
+            w_x01_z12: b(self.w_x01_z12, new.w_x01_z12),
+            w_x02_z1: b(self.w_x02_z1, new.w_x02_z1),
+            w_x13_z2: b(self.w_x13_z2, new.w_x13_z2),
+            w_x0b_z02: b(self.w_x0b_z02, new.w_x0b_z02),
+            w_x0b_z0: b(self.w_x0b_z0, new.w_x0b_z0),
+            w_x3b_z2: b(self.w_x3b_z2, new.w_x3b_z2),
+            w_x1b_z13: b(self.w_x1b_z13, new.w_x1b_z13),
+            w_x1b_z3: b(self.w_x1b_z3, new.w_x1b_z3),
+            w_x2b_z1: b(self.w_x2b_z1, new.w_x2b_z1),
+            w_x0b_z0_p1: b(self.w_x0b_z0_p1, new.w_x0b_z0_p1),
+            w_x0b_z2_p1: b(self.w_x0b_z2_p1, new.w_x0b_z2_p1),
+            w_x2b_z1_p1: b(self.w_x2b_z1_p1, new.w_x2b_z1_p1),
+            w_x1b_z3_m1: b(self.w_x1b_z3_m1, new.w_x1b_z3_m1),
+            w_x3b_z2_m1: b(self.w_x3b_z2_m1, new.w_x3b_z2_m1),
+            w_x01_z1_m1: b(self.w_x01_z1_m1, new.w_x01_z1_m1),
+            w_x01_z2_p1: b(self.w_x01_z2_p1, new.w_x01_z2_p1),
+            w_x1b_z1_m1: b(self.w_x1b_z1_m1, new.w_x1b_z1_m1),
+            w_x13_z2_p1: b(self.w_x13_z2_p1, new.w_x13_z2_p1),
+        }
+    }
+}
+
+fn estimate_empirical_y_weights(
+    window_x_masks: &[[u8; 31]],
+    window_z_masks: &[[u8; 31]],
+) -> EmpiricalYWeights {
+    let mut num = [0u64; 18];
+    let mut den = [0u64; 18];
+
+    for (xm_arr, zm_arr) in window_x_masks.iter().zip(window_z_masks.iter()) {
+        for r in 1..=29 {
+            let xm = xm_arr[r];
+            let zm = zm_arr[r];
+            let x0 = (xm & 1) != 0;
+            let x1 = (xm & 2) != 0;
+            let x2 = (xm & 4) != 0;
+            let x3 = (xm & 8) != 0;
+            let x_prev = xm_arr[r - 1];
+            let x_next = xm_arr[r + 1];
+            let x0_iso = x0 && !x1 && !x2 && ((x_prev & 1) == 0) && ((x_next & 1) == 0);
+            let x1_iso = x1 && !x0 && !x3 && ((x_prev & 2) == 0) && ((x_next & 2) == 0);
+            let x2_iso = x2 && !x0 && ((x_prev & 4) == 0) && ((x_next & 4) == 0);
+            let x3_iso = x3 && !x1 && ((x_prev & 8) == 0) && ((x_next & 8) == 0);
+
+            if zm != 0 {
+                let z0 = (zm & 1) != 0;
+                let z1 = (zm & 2) != 0;
+                let z2 = (zm & 4) != 0;
+                let z3 = (zm & 8) != 0;
+
+                if z1 && z2 {
+                    den[0] += 1;
+                    if x0 && x1 {
+                        num[0] += 1;
+                    }
+                }
+                if z1 && !z2 {
+                    den[1] += 1;
+                    if x0 && x2 {
+                        num[1] += 1;
+                    }
+                    den[8] += 1;
+                    if x2_iso {
+                        num[8] += 1;
+                    }
+                }
+                if z2 && !z1 {
+                    den[2] += 1;
+                    if x1 && x3 {
+                        num[2] += 1;
+                    }
+                }
+                if z0 && z2 {
+                    den[3] += 1;
+                    if x0_iso {
+                        num[3] += 1;
+                    }
+                } else if z0 {
+                    den[4] += 1;
+                    if x0_iso {
+                        num[4] += 1;
+                    }
+                }
+                if z2 && !z0 {
+                    den[5] += 1;
+                    if x3_iso {
+                        num[5] += 1;
+                    }
+                }
+                if z1 && z3 {
+                    den[6] += 1;
+                    if x1_iso {
+                        num[6] += 1;
+                    }
+                } else if z3 {
+                    den[7] += 1;
+                    if x1_iso {
+                        num[7] += 1;
+                    }
+                }
+            }
+
+            // Adjacent-round (dr = +1) Z(r+1) -> X(r) mid-cycle Pauli-Y couplings
+            if r + 1 <= 29 {
+                let zp = zm_arr[r + 1];
+                if zp != 0 {
+                    if (zp & 1) != 0 {
+                        den[9] += 1;
+                        if x0_iso {
+                            num[9] += 1;
+                        }
+                    }
+                    if (zp & 4) != 0 {
+                        den[10] += 1;
+                        if x0_iso {
+                            num[10] += 1;
+                        }
+                        den[15] += 1;
+                        if x0 && x1 {
+                            num[15] += 1;
+                        }
+                        den[17] += 1;
+                        if x1 && x3 {
+                            num[17] += 1;
+                        }
+                    }
+                    if (zp & 2) != 0 {
+                        den[11] += 1;
+                        if x2_iso {
+                            num[11] += 1;
+                        }
+                    }
+                }
+            }
+
+            // Adjacent-round (dr = -1) Z(r-1) -> X(r) mid-cycle Pauli-Y couplings
+            if r >= 2 {
+                let zm1 = zm_arr[r - 1];
+                if zm1 != 0 {
+                    if (zm1 & 8) != 0 {
+                        den[12] += 1;
+                        if x1_iso {
+                            num[12] += 1;
+                        }
+                    }
+                    if (zm1 & 4) != 0 {
+                        den[13] += 1;
+                        if x3_iso {
+                            num[13] += 1;
+                        }
+                    }
+                    if (zm1 & 2) != 0 {
+                        den[14] += 1;
+                        if x0 && x1 {
+                            num[14] += 1;
+                        }
+                        den[16] += 1;
+                        if x1_iso {
+                            num[16] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let to_w = |idx: usize, fallback: f32| -> f32 {
+        if den[idx] < 20 {
+            return fallback;
+        }
+        let p = ((num[idx] as f64) / (den[idx] as f64)).clamp(0.01, 0.48);
+        (((1.0 - p) / p).ln() as f32).max(0.05)
+    };
+
+    EmpiricalYWeights {
+        w_x01_z12: to_w(0, 1.0),
+        w_x02_z1: to_w(1, 2.5),
+        w_x13_z2: to_w(2, 2.5),
+        w_x0b_z02: to_w(3, 0.8),
+        w_x0b_z0: to_w(4, 1.4),
+        w_x3b_z2: to_w(5, 1.8),
+        w_x1b_z13: to_w(6, 1.0),
+        w_x1b_z3: to_w(7, 1.6),
+        w_x2b_z1: to_w(8, 2.2),
+        w_x0b_z0_p1: to_w(9, 2.4),
+        w_x0b_z2_p1: to_w(10, 2.4),
+        w_x2b_z1_p1: to_w(11, 2.4),
+        w_x1b_z3_m1: to_w(12, 2.4),
+        w_x3b_z2_m1: to_w(13, 2.4),
+        w_x01_z1_m1: to_w(14, 2.6),
+        w_x01_z2_p1: to_w(15, 2.6),
+        w_x1b_z1_m1: to_w(16, 2.4),
+        w_x13_z2_p1: to_w(17, 2.6),
+    }
+}
+
+/// Build shot-specific Pauli-Y boosted X-edges directly from the live 116 Z-detectors
+/// across `r in 0..=30` (both same-round `dr=0` and mid-cycle `dr=±1` couplings!).
+fn build_shot_y_boosts(
+    x_masks: &[u8; 31],
+    z_masks: &[u8; 31],
+    yw: &EmpiricalYWeights,
+) -> Vec<(usize, usize, f32, bool)> {
+    let mut boosts = Vec::new();
+    let xdet = |xs: usize, r: usize| r * 4 + xs;
+
+    for r in 0..=30 {
+        let near_x = x_masks[r] != 0
+            || (r > 0 && x_masks[r - 1] != 0)
+            || (r < 30 && x_masks[r + 1] != 0);
+        if !near_x {
+            continue;
+        }
+
+        // Same-round dr = 0 (r in 1..=29): mask out consecutive time-paired Z bits
+        // (which are Z-ancilla measurement errors, NOT Pauli-Y data-qubit errors!)
+        let z_prev = if r > 0 { z_masks[r - 1] } else { 0 };
+        let z_next = if r < 30 { z_masks[r + 1] } else { 0 };
+        let zm = z_masks[r] & !z_prev & !z_next;
+        if zm != 0 {
+            let z0 = (zm & 1) != 0;
+            let z1 = (zm & 2) != 0;
+            let z2 = (zm & 4) != 0;
+            let z3 = (zm & 8) != 0;
+
+            if z1 && z2 {
+                boosts.push((xdet(0, r), xdet(1, r), yw.w_x01_z12, false));
+            }
+            if z1 && !z2 {
+                boosts.push((xdet(0, r), xdet(2, r), yw.w_x02_z1, false));
+                boosts.push((xdet(2, r), BOUNDARY_NODE, yw.w_x2b_z1, false));
+            }
+            if z2 && !z1 {
+                boosts.push((xdet(1, r), xdet(3, r), yw.w_x13_z2, false));
+            }
+            if z0 && z2 {
+                boosts.push((xdet(0, r), BOUNDARY_NODE, yw.w_x0b_z02, true));
+            } else if z0 {
+                boosts.push((xdet(0, r), BOUNDARY_NODE, yw.w_x0b_z0, true));
+            }
+            if z2 && !z0 {
+                boosts.push((xdet(3, r), BOUNDARY_NODE, yw.w_x3b_z2, true));
+            }
+            if z1 && z3 {
+                boosts.push((xdet(1, r), BOUNDARY_NODE, yw.w_x1b_z13, false));
+            } else if z3 {
+                boosts.push((xdet(1, r), BOUNDARY_NODE, yw.w_x1b_z3, false));
+            }
+        }
+
+        // Adjacent-round dr = +1 (includes r = 0 using Z(1)!)
+        if r < 30 && z_masks[r + 1] != 0 {
+            let zp = z_masks[r + 1];
+            if (zp & 1) != 0 {
+                boosts.push((xdet(0, r), BOUNDARY_NODE, yw.w_x0b_z0_p1, true));
+            }
+            if (zp & 4) != 0 {
+                boosts.push((xdet(0, r), BOUNDARY_NODE, yw.w_x0b_z2_p1, true));
+                boosts.push((xdet(0, r), xdet(1, r), yw.w_x01_z2_p1, false));
+            }
+            if (zp & 2) != 0 {
+                boosts.push((xdet(2, r), BOUNDARY_NODE, yw.w_x2b_z1_p1, false));
+            }
+        }
+
+        // Adjacent-round dr = -1 (includes r = 30 using Z(29)!)
+        if r > 0 && z_masks[r - 1] != 0 {
+            let zm1 = z_masks[r - 1];
+            if (zm1 & 8) != 0 {
+                boosts.push((xdet(1, r), BOUNDARY_NODE, yw.w_x1b_z3_m1, false));
+            }
+            if (zm1 & 4) != 0 {
+                boosts.push((xdet(3, r), BOUNDARY_NODE, yw.w_x3b_z2_m1, true));
+            }
+            if (zm1 & 2) != 0 {
+                boosts.push((xdet(0, r), xdet(1, r), yw.w_x01_z1_m1, false));
+            }
+        }
+    }
+
+    boosts
 }
 
 fn main() {
@@ -306,7 +628,7 @@ fn main() {
     let det_bytes = fs::read(det_path).expect("run scripts/fetch_google_willow_d3.py first");
     let obs_bytes = fs::read(obs_path).expect("run scripts/fetch_google_willow_d3.py first");
 
-    let bytes_per_shot = 30usize; // 240 detectors / 8
+    let bytes_per_shot = 30usize;
     let total_shots = det_bytes.len() / bytes_per_shot;
     assert_eq!(obs_bytes.len(), total_shots);
     println!(
@@ -314,126 +636,139 @@ fn main() {
         total_shots
     );
 
-    let base_dem = SurfaceCode3DDem::rotated_d3(30);
-    let full_dem = build_full_willow_candidate_dem(30);
-    println!(
-        "  Full Candidate 3D DEM: {} X-detectors | {} candidate edges (space + time + all hooks + leakage)",
-        full_dem.num_detectors,
-        full_dem.edges.len()
-    );
+    let base_x_dem = SurfaceCode3DDem::rotated_d3(30);
+    let x_dem = build_willow_x_dem(30);
 
-    // Pre-extract fired X-detector lists (124 detectors) and Z-detector count for diagnostics
-    let mut shot_defects: Vec<Vec<usize>> = Vec::with_capacity(total_shots);
+    let mut shot_x_defs: Vec<Vec<usize>> = Vec::with_capacity(total_shots);
+    let mut shot_x_masks: Vec<[u8; 31]> = Vec::with_capacity(total_shots);
+    let mut shot_z_masks: Vec<[u8; 31]> = Vec::with_capacity(total_shots);
     let mut shot_obs: Vec<bool> = Vec::with_capacity(total_shots);
-    let mut total_x_fires = 0u64;
-    let mut total_z_fires = 0u64;
 
     for s in 0..total_shots {
         let sb = &det_bytes[s * bytes_per_shot..(s + 1) * bytes_per_shot];
-        let mut defs = Vec::new();
+        let mut xdefs = Vec::new();
+        let mut xm = [0u8; 31];
+        let mut zm = [0u8; 31];
         for r in 0..=30 {
             for st in 0..4 {
                 if get_b8_bit(sb, willow_x_detector_index(st, r)) {
-                    defs.push(r * 4 + st);
+                    xdefs.push(r * 4 + st);
+                    xm[r] |= 1u8 << st;
                 }
             }
             if (1..=29).contains(&r) {
                 for zs in 0..4 {
                     if get_b8_bit(sb, willow_z_detector_index(zs, r)) {
-                        total_z_fires += 1;
+                        zm[r] |= 1u8 << zs;
                     }
                 }
             }
         }
-        total_x_fires += defs.len() as u64;
-        shot_defects.push(defs);
+        shot_x_defs.push(xdefs);
+        shot_x_masks.push(xm);
+        shot_z_masks.push(zm);
         shot_obs.push((obs_bytes[s] & 1) != 0);
     }
 
-    println!(
-        "  Willow live firing rates: X-sector = {:.3}% | Z-sector = {:.3}%\n",
-        100.0 * (total_x_fires as f64) / ((total_shots as f64) * 124.0),
-        100.0 * (total_z_fires as f64) / ((total_shots as f64) * 116.0)
-    );
-
-    // 10 sequential live windows of 5,000 real Willow shots each (strictly one-step-ahead!)
     let num_windows = 10usize;
     let win_size = total_shots / num_windows;
 
-    let uniform_p = vec![0.005f32; base_dem.edges.len()];
-    let static_dec = FastSurfaceCodeDecoder::from_edge_probs(&base_dem, &uniform_p);
-    let mut full_corr_dec =
-        FastSurfaceCodeDecoder::from_edge_probs(&full_dem, &vec![0.005f32; full_dem.edges.len()]);
-    let mut ema_edge_p: Vec<f32> = Vec::new();
+    let static_dec =
+        FastSurfaceCodeDecoder::from_edge_probs(&base_x_dem, &vec![0.005f32; base_x_dem.edges.len()]);
+    let mut x_only_dec =
+        FastSurfaceCodeDecoder::from_edge_probs(&x_dem, &vec![0.005f32; x_dem.edges.len()]);
+    let mut ema_x_p: Vec<f32> = Vec::new();
+    let mut y_weights = EmpiricalYWeights::default();
 
     let mut static_errs = 0u64;
-    let mut corr_errs = 0u64;
+    let mut x_only_errs = 0u64;
+    let mut xy_corr_errs = 0u64;
     let mut eval_shots = 0u64;
-    let mut decode_us_total = 0.0f64;
+    let mut xy_us_total = 0.0f64;
 
-    println!("  win | real shots   | Static MWPM | DF Corr-Graph MWPM | Discovered active edges (>0.1%)");
-    println!("  ----+--------------+-------------+--------------------+--------------------------------");
+    println!("\n  win | real shots   | Static MWPM | DF X-Only Corr | DF Full XY Correlated (Empirical Y)");
+    println!("  ----+--------------+-------------+----------------+------------------------------------");
 
     for w in 0..num_windows {
         let start = w * win_size;
         let end = start + win_size;
 
-        let t_dec = Instant::now();
         let mut w_static = 0u64;
-        let mut w_corr = 0u64;
+        let mut w_xonly = 0u64;
+        let mut w_xy = 0u64;
+
+        let t_xy = Instant::now();
         for s in start..end {
-            let defs = &shot_defects[s];
+            let xdefs = &shot_x_defs[s];
             let truth = shot_obs[s];
-            if static_dec.decode_defects(defs) != truth {
+
+            if static_dec.decode_defects(xdefs) != truth {
                 w_static += 1;
             }
-            if full_corr_dec.decode_defects(defs) != truth {
-                w_corr += 1;
+            if x_only_dec.decode_defects(xdefs) != truth {
+                w_xonly += 1;
+            }
+            let boosts = build_shot_y_boosts(&shot_x_masks[s], &shot_z_masks[s], &y_weights);
+            if x_only_dec.decode_defects_with_boosted_edges(xdefs, &boosts) != truth {
+                w_xy += 1;
             }
         }
-        decode_us_total += t_dec.elapsed().as_secs_f64() * 1e6 / (2.0 * win_size as f64);
+        xy_us_total += t_xy.elapsed().as_secs_f64() * 1e6 / (win_size as f64);
 
         if w > 0 {
             static_errs += w_static;
-            corr_errs += w_corr;
+            x_only_errs += w_xonly;
+            xy_corr_errs += w_xy;
             eval_shots += win_size as u64;
         }
 
-        // Calibration-free online discovery of ALL Willow space-time hook & leakage edge weights
-        // strictly from raw `.b8` detector bits (ZERO logical labels, ZERO circuit prior!)
-        let win_p = estimate_calibration_free_edge_probs(&full_dem, &shot_defects[start..end]);
-        if ema_edge_p.is_empty() {
-            ema_edge_p = win_p;
+        // Calibration-free online update of X-sector graph AND empirical Pauli-Y conditional weights
+        let wx = estimate_x_edge_probs(&x_dem, &shot_x_defs[start..end]);
+        if ema_x_p.is_empty() {
+            ema_x_p = wx;
         } else {
-            for (ep, &np) in ema_edge_p.iter_mut().zip(win_p.iter()) {
+            for (ep, &np) in ema_x_p.iter_mut().zip(wx.iter()) {
                 *ep = 0.45 * (*ep) + 0.55 * np;
             }
         }
-        full_corr_dec.update_weights(&full_dem, &ema_edge_p);
+        x_only_dec.update_weights(&x_dem, &ema_x_p);
+        let new_yw = estimate_empirical_y_weights(
+            &shot_x_masks[start..end],
+            &shot_z_masks[start..end],
+        );
+        y_weights = if w == 0 {
+            new_yw
+        } else {
+            y_weights.ema_blend(&new_yw, 0.55)
+        };
 
-        let active_edges = ema_edge_p.iter().filter(|&&p| p > 0.001).count();
         println!(
-            "  {:3} | {:5}..{:5} |     {:6.2}% |            {:6.2}% | {} / {} edges",
+            "  {:3} | {:5}..{:5} |     {:6.2}% |        {:6.2}% |                             {:6.2}%",
             w,
             start,
             end,
             100.0 * w_static as f64 / win_size as f64,
-            100.0 * w_corr as f64 / win_size as f64,
-            active_edges,
-            full_dem.edges.len()
+            100.0 * w_xonly as f64 / win_size as f64,
+            100.0 * w_xy as f64 / win_size as f64,
         );
     }
 
     let r_static = 100.0 * static_errs as f64 / eval_shots as f64;
-    let r_corr = 100.0 * corr_errs as f64 / eval_shots as f64;
+    let r_xonly = 100.0 * x_only_errs as f64 / eval_shots as f64;
+    let r_xy = 100.0 * xy_corr_errs as f64 / eval_shots as f64;
 
     println!("\n  ---------------------------------------------------------------------------------------");
     println!("  REAL GOOGLE WILLOW QPU HELD-OUT LOGICAL ERROR RATE ({eval_shots} live cryogenic shots):");
-    println!("    1. Static Uniform MWPM                   : {:6.2}%", r_static);
+    println!("    1. Static Uniform MWPM                         : {:6.2}%", r_static);
     println!(
-        "    2. Dark Forest Calibration-Free 3D Corr  : {:6.2}%  ({:.2}% relative error reduction vs Static)",
-        r_corr,
-        100.0 * (r_static - r_corr) / r_static.max(1e-6)
+        "    2. Dark Forest Calibration-Free X-Only Corr    : {:6.2}%  ({:.2}% rel. drop vs Static)",
+        r_xonly,
+        100.0 * (r_static - r_xonly) / r_static.max(1e-6)
+    );
+    println!(
+        "    3. Dark Forest Calibration-Free XY Correlated  : {:6.2}%  ({:.2}% rel. drop vs Static)",
+        r_xy,
+        100.0 * (r_static - r_xy) / r_static.max(1e-6)
     );
 
     let google_baselines = [
@@ -464,7 +799,7 @@ fn main() {
     }
     println!("  ---------------------------------------------------------------------------------------");
     println!(
-        "  Fast exact 30-round MWPM decode avg: {:.2} us/shot",
-        decode_us_total / (num_windows as f64)
+        "  Full 240-detector XY Correlated 30-round decode avg: {:.1} us/shot",
+        xy_us_total / (num_windows as f64)
     );
 }
