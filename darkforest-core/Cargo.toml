@@ -71,6 +71,10 @@ name = "bench_ai_delta_memory"
 path = "src/bin/bench_ai_delta_memory.rs"
 
 [[bin]]
+name = "bench_hybrid_deltanet"
+path = "src/bin/bench_hybrid_deltanet.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

@@ -289,10 +289,38 @@ fn main() {
     println!("  REAL GOOGLE WILLOW QPU HELD-OUT LOGICAL ERROR RATE ({eval_shots} live cryogenic shots):");
     println!("    1. Static Uniform MWPM                 : {:6.2}%", r_static);
     println!(
-        "    2. Dark Forest Calibration-Free 3D DEM : {:6.2}%  ({:.2}% relative error reduction)",
+        "    2. Dark Forest Calibration-Free 3D DEM : {:6.2}%  ({:.2}% relative error reduction vs Static)",
         r_adapt,
         100.0 * (r_static - r_adapt) / r_static.max(1e-6)
     );
+
+    // Compare head-to-head against Google Quantum AI's own published Willow decoders (if extracted)
+    let google_baselines = [
+        ("Google Correlated Matching (SI1000 prior)", "data/google_willow_d3/google_correlated_matching_decoder_with_si1000_prior.b8"),
+        ("Google Harmony (SI1000 prior)            ", "data/google_willow_d3/google_harmony_decoder_with_si1000_prior.b8"),
+        ("Google Correlated Matching (RL prior)    ", "data/google_willow_d3/google_correlated_matching_decoder_with_rl_optimized_prior.b8"),
+        ("Google Harmony (RL prior)                ", "data/google_willow_d3/google_harmony_decoder_with_rl_optimized_prior.b8"),
+        ("Google Libra Tensor/NN (RL prior)        ", "data/google_willow_d3/google_libra_decoder_with_rl_optimized_prior.b8"),
+    ];
+    let mut printed_header = false;
+    for (label, path) in google_baselines {
+        if let Ok(pred_bytes) = fs::read(path) {
+            if pred_bytes.len() == total_shots {
+                if !printed_header {
+                    println!("    --- Published Google Quantum AI Willow Decoders (same 45,000 held-out shots) ---");
+                    printed_header = true;
+                }
+                let mut g_errs = 0u64;
+                for s in win_size..total_shots {
+                    if ((pred_bytes[s] & 1) != 0) != shot_obs[s] {
+                        g_errs += 1;
+                    }
+                }
+                let r_g = 100.0 * g_errs as f64 / eval_shots as f64;
+                println!("       {label}: {:6.2}%", r_g);
+            }
+        }
+    }
     println!("  ---------------------------------------------------------------------------------------");
     println!(
         "  Fast exact 30-round MWPM decode avg: {:.2} us/shot",
