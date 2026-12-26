@@ -10,6 +10,7 @@
 
 pub mod adjoint;
 pub mod autonomous_qpu;
+pub mod bp_mwpm;
 pub mod channel;
 pub mod complex;
 pub mod distortion;
@@ -40,6 +41,7 @@ pub use adjoint::{
     lindblad_evolve_driven_adjoint_batch,
 };
 pub use autonomous_qpu::{AutonomousQPUStabilizer, StabilizerCheckpoint};
+pub use bp_mwpm::{HyperEdge, JointHypergraphBp};
 pub use channel::{
     amplitude_damping_kraus, apply_kraus, cptp_penalty, depolarizing_kraus, phase_damping_kraus,
 };

@@ -918,12 +918,13 @@ fn evaluate_willow_run(dir: &Path) {
         xy_us_total += t0.elapsed().as_secs_f64() * 1e6 / ((end - start) as f64);
 
         // Strictly causal online syndrome-only fit on window `w` (.b8 detector events ONLY)
+        // Smooth EMA (0.65 old + 0.35 new) pools statistics across prior windows while tracking drift
         let wp = estimate_primary_edge_probs(&prim_dem, &shot_p_defs[start..end], geom.rounds);
         if ema_p.is_empty() {
             ema_p = wp;
         } else {
             for (ep, &np) in ema_p.iter_mut().zip(wp.iter()) {
-                *ep = 0.45 * (*ep) + 0.55 * np;
+                *ep = 0.65 * (*ep) + 0.35 * np;
             }
         }
         prim_dec.update_weights(&prim_dem, &ema_p);
@@ -936,7 +937,7 @@ fn evaluate_willow_run(dir: &Path) {
         y_weights = if w == 0 {
             new_yw
         } else {
-            y_weights.ema_blend(&new_yw, 0.55)
+            y_weights.ema_blend(&new_yw, 0.35)
         };
     }
 
@@ -947,7 +948,7 @@ fn evaluate_willow_run(dir: &Path) {
         eval_shots,
         xy_us_total / (num_windows as f64)
     );
-    println!("  Dark Forest (no device prior, online syndrome-fitted): LER = {:6.2}%", r_df);
+    println!("  Dark Forest Coset-ML XY Correlated (no device prior, online syndrome-fitted): LER = {:6.2}%", r_df);
     println!(
         "\n  Paired McNemar vs. Baselines (b = DF-only right, c = Base-only right, z > 0 favors DF):"
     );

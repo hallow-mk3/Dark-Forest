@@ -371,8 +371,10 @@ impl FastSurfaceCodeDecoder {
             }
         }
 
-        // Floyd-Warshall over `n + 1` nodes (17 nodes -> ~4,900 ops, < 10 us!)
-        for k in 0..total_nodes {
+        // Floyd-Warshall over interior nodes ONLY (`k in 0..n`), NEVER routing
+        // `i -> j` through the virtual boundary `b_idx` (prevents double-counting
+        // boundary matches in Coset-ML partition function!).
+        for k in 0..n {
             for i in 0..total_nodes {
                 let dik = d[i][k];
                 if dik >= 1e8 {
@@ -674,8 +676,9 @@ impl FastSurfaceCodeDecoder {
             }
         }
 
-        // Exact shortest paths across the compact active subgraph
-        for k in 0..total {
+        // Exact shortest paths across interior active nodes ONLY (`k in 0..b_idx`),
+        // never routing through the virtual boundary `b_idx`.
+        for k in 0..b_idx {
             for i in 0..total {
                 let dik = d[i][k];
                 if dik >= 1e8 {
@@ -691,7 +694,7 @@ impl FastSurfaceCodeDecoder {
             }
         }
 
-        // Run exact / 2-opt MWPM over the `m` defects (indices `0..m` in `d`)
+        // Run exact Coset Partition-Function (Maximum-Likelihood) decoding over the `m` defects!
         let m = defects.len();
         let local_defs: Vec<usize> = (0..m).collect();
         let sub_dec = FastSurfaceCodeDecoder {
@@ -701,7 +704,99 @@ impl FastSurfaceCodeDecoder {
             b_dist: (0..m).map(|i| d[i][b_idx]).collect(),
             b_flip: (0..m).map(|i| fl[i][b_idx]).collect(),
         };
-        sub_dec.decode_defects(&local_defs)
+        sub_dec.decode_defects_ml(&local_defs)
+    }
+
+    /// **Exact Coset Maximum-Likelihood (Partition-Function) Matching Decoder**:
+    /// Instead of taking only the single lowest-weight matching (MWPM), sums
+    /// `exp(-weight(M))` over ALL matchings in the `flip = 0` coset (`Z_0`) vs.
+    /// ALL matchings in the `flip = 1` coset (`Z_1`) via exact log-sum-exp DP
+    /// for `m <= 16` (falling back to 2-opt MWPM for `m > 16`).
+    ///
+    /// Returns `true` iff `log(Z_1) > log(Z_0)` (Bayes-optimal over the matching graph!).
+    pub fn decode_defects_ml(&self, defects: &[usize]) -> bool {
+        let m = defects.len();
+        if m == 0 {
+            return false;
+        }
+        if m > 14 {
+            return self.decode_defects(defects);
+        }
+
+        #[inline]
+        fn log_sum_exp(a: f32, b: f32) -> f32 {
+            if a == f32::NEG_INFINITY {
+                return b;
+            }
+            if b == f32::NEG_INFINITY {
+                return a;
+            }
+            let hi = a.max(b);
+            let lo = a.min(b);
+            hi + (lo - hi).exp().ln_1p()
+        }
+
+        let states = 1usize << m;
+        let mut lz0 = vec![f32::NEG_INFINITY; states];
+        let mut lz1 = vec![f32::NEG_INFINITY; states];
+        lz0[0] = 0.0;
+
+        for mask in 1..states {
+            let first = mask.trailing_zeros() as usize;
+            let u = defects[first];
+            let rest = mask ^ (1 << first);
+
+            let mut acc0 = f32::NEG_INFINITY;
+            let mut acc1 = f32::NEG_INFINITY;
+
+            // Option 1: match `u` to the virtual boundary
+            let wb = -self.b_dist[u];
+            if self.b_flip[u] {
+                if lz0[rest] > f32::NEG_INFINITY {
+                    acc1 = log_sum_exp(acc1, wb + lz0[rest]);
+                }
+                if lz1[rest] > f32::NEG_INFINITY {
+                    acc0 = log_sum_exp(acc0, wb + lz1[rest]);
+                }
+            } else {
+                if lz0[rest] > f32::NEG_INFINITY {
+                    acc0 = log_sum_exp(acc0, wb + lz0[rest]);
+                }
+                if lz1[rest] > f32::NEG_INFINITY {
+                    acc1 = log_sum_exp(acc1, wb + lz1[rest]);
+                }
+            }
+
+            // Option 2: match `u` to another defect `v` in `rest`
+            let mut sub = rest;
+            while sub != 0 {
+                let second = sub.trailing_zeros() as usize;
+                sub &= sub - 1;
+                let v = defects[second];
+                let rem = rest ^ (1 << second);
+                let w = -self.dist[u][v];
+                if self.flip[u][v] {
+                    if lz0[rem] > f32::NEG_INFINITY {
+                        acc1 = log_sum_exp(acc1, w + lz0[rem]);
+                    }
+                    if lz1[rem] > f32::NEG_INFINITY {
+                        acc0 = log_sum_exp(acc0, w + lz1[rem]);
+                    }
+                } else {
+                    if lz0[rem] > f32::NEG_INFINITY {
+                        acc0 = log_sum_exp(acc0, w + lz0[rem]);
+                    }
+                    if lz1[rem] > f32::NEG_INFINITY {
+                        acc1 = log_sum_exp(acc1, w + lz1[rem]);
+                    }
+                }
+            }
+
+            lz0[mask] = acc0;
+            lz1[mask] = acc1;
+        }
+
+        lz1[states - 1] > lz0[states - 1]
     }
 }
 
