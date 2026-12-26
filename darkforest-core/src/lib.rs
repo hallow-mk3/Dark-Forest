@@ -29,7 +29,8 @@ pub use autograd::{checkpoint, no_grad};
 pub use data::{DataLoader, Dataset, TensorDataset};
 pub use engine::{
     load_gpt2_safetensors, save_gpt2_safetensors, BPETokenizer, ByteTokenizer, CharTokenizer, Engine,
-    EngineConfig, GenerationReport, SafeTensorsFile, SamplerConfig, StaticGPT2, StaticLoRAConfig,
+    EngineConfig, GenerationReport, HybridDeltaBlock, HybridDeltaLM, HybridDeltaLMConfig,
+    HybridDeltaLMState, SafeTensorsFile, SamplerConfig, StaticGPT2, StaticLoRAConfig,
     StaticLoRAGPT2, Tokenizer,
 };
 pub use optimizer::{AdamW, OffloadedAdamW, SGD};

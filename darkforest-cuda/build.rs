@@ -6,15 +6,53 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+fn parse_cuda_version(name: &str) -> (u32, u32, u32) {
+    let stripped = name.strip_prefix('v').unwrap_or(name);
+    let mut parts = stripped.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
 fn find_cuda_root() -> PathBuf {
     if let Ok(cuda_root) = env::var("CUDA_PATH") {
-        return PathBuf::from(cuda_root);
+        let p = PathBuf::from(&cuda_root);
+        if p.join("bin").join("nvcc.exe").exists() {
+            return p;
+        }
     }
     if let Ok(cuda_root) = env::var("CUDA_HOME") {
-        return PathBuf::from(cuda_root);
+        let p = PathBuf::from(&cuda_root);
+        if p.join("bin").join("nvcc.exe").exists() {
+            return p;
+        }
+    }
+
+    let cuda_base = PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA");
+    if let Ok(entries) = std::fs::read_dir(&cuda_base) {
+        let mut versions: Vec<((u32, u32, u32), PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.is_dir() && p.join("bin").join("nvcc.exe").exists() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    Some((parse_cuda_version(&name), p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        versions.sort_by(|a, b| b.0.cmp(&a.0));
+        if let Some((_, best)) = versions.into_iter().next() {
+            return best;
+        }
     }
 
     let candidates = [
+        PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5"),
+        PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.4"),
         PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3"),
         PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"),
         PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6"),
@@ -24,7 +62,7 @@ fn find_cuda_root() -> PathBuf {
         .into_iter()
         .find(|p| p.join("bin").join("nvcc.exe").exists())
         .unwrap_or_else(|| {
-            PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3")
+            PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5")
         })
 }
 
@@ -149,6 +187,7 @@ fn main() {
         "bf16_cast.cu",
         "quantization.cu",
         "quantum_adjoint.cu",
+        "delta_scan.cu",
     ];
 
     for kernel in &kernels {

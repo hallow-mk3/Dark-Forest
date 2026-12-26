@@ -14,7 +14,8 @@
 //! zero RL, zero logical labels).
 
 use darkforest_core::quantum::{
-    DemEdge, DemEdgeKind, FastSurfaceCodeDecoder, SurfaceCode3DDem, BOUNDARY_NODE,
+    DemEdge, DemEdgeKind, ExactMpsCosetDecoder, FastSurfaceCodeDecoder, SurfaceCode3DDem,
+    BOUNDARY_NODE,
 };
 use std::collections::HashSet;
 use std::env;
@@ -884,8 +885,11 @@ fn evaluate_willow_run(dir: &Path) {
 
     let static_dec =
         FastSurfaceCodeDecoder::from_edge_probs(&base_dem, &vec![0.005f32; base_dem.edges.len()]);
-    let mut prim_dec =
-        FastSurfaceCodeDecoder::from_edge_probs(&prim_dem, &vec![0.005f32; prim_dem.edges.len()]);
+    let mut mps_dec = ExactMpsCosetDecoder::from_dem(
+        &prim_dem,
+        &vec![0.005f32; prim_dem.edges.len()],
+        geom.rounds,
+    );
     let mut ema_p: Vec<f32> = Vec::new();
     let mut y_weights = EmpiricalYWeights::default();
 
@@ -896,29 +900,32 @@ fn evaluate_willow_run(dir: &Path) {
     for w in 0..num_windows {
         let start = w * win_size;
         let end = if w + 1 == num_windows { total_shots } else { start + win_size };
+        let w_len = end - start;
 
         let t0 = Instant::now();
         for s in start..end {
             let pdefs = &shot_p_defs[s];
+            let pm = &shot_p_masks[s];
+            let dm = &shot_d_masks[s];
             let truth = shot_obs[s];
             let s_pred = static_dec.decode_defects(pdefs);
             let boosts = build_shot_y_boosts(
-                &shot_p_masks[s],
-                &shot_d_masks[s],
+                pm,
+                dm,
                 geom.flips_logical,
                 &y_weights,
                 geom.rounds,
             );
-            let df_pred = prim_dec.decode_defects_with_boosted_edges(pdefs, &boosts);
+            let coset_llr = mps_dec.decode_llr_with_boosts(pm, &boosts);
+            let df_pred = coset_llr > 0.0;
             if w > 0 {
                 static_ok.push(s_pred == truth);
                 df_ok.push(df_pred == truth);
             }
         }
-        xy_us_total += t0.elapsed().as_secs_f64() * 1e6 / ((end - start) as f64);
+        xy_us_total += t0.elapsed().as_secs_f64() * 1e6 / (w_len as f64);
 
         // Strictly causal online syndrome-only fit on window `w` (.b8 detector events ONLY)
-        // Smooth EMA (0.65 old + 0.35 new) pools statistics across prior windows while tracking drift
         let wp = estimate_primary_edge_probs(&prim_dem, &shot_p_defs[start..end], geom.rounds);
         if ema_p.is_empty() {
             ema_p = wp;
@@ -927,7 +934,7 @@ fn evaluate_willow_run(dir: &Path) {
                 *ep = 0.65 * (*ep) + 0.35 * np;
             }
         }
-        prim_dec.update_weights(&prim_dem, &ema_p);
+        mps_dec = ExactMpsCosetDecoder::from_dem(&prim_dem, &ema_p, geom.rounds);
 
         let new_yw = estimate_empirical_y_weights(
             &shot_p_masks[start..end],
@@ -946,11 +953,11 @@ fn evaluate_willow_run(dir: &Path) {
     println!(
         "  Held-out evaluation: {} shots (windows 1..9) | avg decode: {:.1} us/shot",
         eval_shots,
-        xy_us_total / (num_windows as f64)
+        xy_us_total / (num_windows as f64),
     );
-    println!("  Dark Forest Coset-ML XY Correlated (no device prior, online syndrome-fitted): LER = {:6.2}%", r_df);
+    println!("  Dark Forest Exact 1D-MPS Tensor-Network (0 labels, 0 device prior): LER = {:6.2}%", r_df);
     println!(
-        "\n  Paired McNemar vs. Baselines (b = DF-only right, c = Base-only right, z > 0 favors DF):"
+        "\n  Paired McNemar — Dark Forest Exact 1D-MPS vs. Baselines (b = DF-only right, c = Base-only right, z > 0 favors DF):"
     );
     println!("  Decoder                                    | Base LER |  Delta  |    b  |    c  |     z   |  p-value  | Verdict");
     println!("  -------------------------------------------+----------+---------+-------+-------+---------+-----------+--------");

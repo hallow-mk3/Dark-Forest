@@ -8,6 +8,7 @@ pub mod config;
 pub mod delta_memory;
 pub mod generate;
 pub mod holographic;
+pub mod hybrid_delta_lm;
 pub mod hybrid_deltanet;
 pub mod kv_cache;
 pub mod lora;
@@ -23,6 +24,9 @@ pub use generate::{
     sample_next_token_slice_with_context, GenerationReport, SamplerConfig, StopReason,
 };
 pub use holographic::{HolographicCache, HolographicConfig, HolographicLayerCache};
+pub use hybrid_delta_lm::{
+    HybridDeltaBlock, HybridDeltaLM, HybridDeltaLMConfig, HybridDeltaLMState, HybridDeltaLayerState,
+};
 pub use hybrid_deltanet::{HybridDeltaAttention, HybridDeltaConfig};
 pub use kv_cache::KVCache;
 pub use lora::{StaticLoRAConfig, StaticLoRAGPT2};

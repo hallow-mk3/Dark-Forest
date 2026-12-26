@@ -116,6 +116,23 @@ name = "bench_quantum_cuda"
 path = "src/bin/bench_quantum_cuda.rs"
 required-features = ["cuda"]
 
+[[bin]]
+name = "bench_delta_cuda"
+path = "src/bin/bench_delta_cuda.rs"
+required-features = ["cuda"]
+
+[[bin]]
+name = "train_hybrid_delta_lm"
+path = "src/bin/train_hybrid_delta_lm.rs"
+
+[[bin]]
+name = "bench_mps_tebd_50q"
+path = "src/bin/bench_mps_tebd_50q.rs"
+
+[[bin]]
+name = "replay_willow_scaling"
+path = "src/bin/replay_willow_scaling.rs"
+
 [dependencies]
 thiserror  = { workspace = true }
 anyhow     = { workspace = true }

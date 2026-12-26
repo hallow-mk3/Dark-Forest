@@ -10,6 +10,7 @@
 
 pub mod adjoint;
 pub mod autonomous_qpu;
+pub mod blossom_mwpm;
 pub mod bp_mwpm;
 pub mod channel;
 pub mod complex;
@@ -19,10 +20,13 @@ pub mod experiment_design;
 pub mod expm;
 pub mod hardware_export;
 pub mod hardware_io;
+pub mod joint_mps;
 pub mod lindblad;
 pub mod measurement;
 pub mod mitigation;
+pub mod mps_tebd;
 pub mod neural_2q;
+pub mod neural_delta_decoder;
 pub mod neural_quantum;
 pub mod non_markovian;
 pub mod observables;
@@ -41,6 +45,7 @@ pub use adjoint::{
     lindblad_evolve_driven_adjoint_batch,
 };
 pub use autonomous_qpu::{AutonomousQPUStabilizer, StabilizerCheckpoint};
+pub use blossom_mwpm::{max_weight_matching_general, solve_surface_code_mwpm};
 pub use bp_mwpm::{HyperEdge, JointHypergraphBp};
 pub use channel::{
     amplitude_damping_kraus, apply_kraus, cptp_penalty, depolarizing_kraus, phase_damping_kraus,
@@ -63,6 +68,9 @@ pub use hardware_io::{
     synthesize_non_markovian_gate, DiscoveredPhysicsReport, HardwareDataset, ShotRecord,
     Synthesized2QGatePulse, SynthesizedGatePulse,
 };
+pub use joint_mps::{
+    JointInterHyperEdge, JointIntraHyperEdge, JointXZModelParams, JointXZMpsDecoder,
+};
 pub use lindblad::{
     lindblad_evolve_rk4, lindblad_step_rk4, lindblad_trajectory_rk4, LindbladModel,
 };
@@ -74,7 +82,11 @@ pub use mitigation::{
     apply_pec_expectation, learn_pec_quasi_probabilities, richardson_weights, richardson_zne,
     PecInverse,
 };
+pub use mps_tebd::{exp_1q_xz, exp_2q_zz, mps_tebd_loss_and_grad, MpsSite, MpsState, C64};
 pub use neural_2q::{Neural2QCompilerCheckpoint, Neural2QGateCompiler};
+pub use neural_delta_decoder::{
+    QecShotFeatures, QuantumDeltaDecoder, QuantumDeltaGrads, GLOBAL_FEAT_DIM, ROUND_FEAT_DIM,
+};
 pub use neural_quantum::{
     select_scalar, tanh_val, NeuralQuantumController, NeuralQuantumPhysics, QuantumMLP,
     QuantumMLPSnapshot,
@@ -121,5 +133,6 @@ pub use self_healing_qec::{
 };
 pub use surface_code_3d::{
     differentiable_dem_moment_loss, drifting_surface_code_3d_schedule, DemEdge, DemEdgeKind,
-    FastSurfaceCodeDecoder, SurfaceCode3DDem, SurfaceCode3DTracker, BOUNDARY_NODE,
+    ExactMpsCosetDecoder, FastSurfaceCodeDecoder, MpsInterEdge, MpsIntraEdge, SurfaceCode3DDem,
+    SurfaceCode3DTracker, BOUNDARY_NODE,
 };

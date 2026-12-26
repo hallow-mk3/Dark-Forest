@@ -59,6 +59,58 @@ pub fn cuda_add(a: *const f32, b: *const f32, c: *mut f32, n: usize) -> Result<(
     Err(anyhow::Error::msg("CUDA kernels not compiled"))
 }
 
+/// In-place elementwise add: a[i] += b[i] on device pointers (zero temp alloc).
+pub fn cuda_add_inplace(a: *mut f32, b: *const f32, n: usize) -> Result<()> {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn launch_add_inplace(a: *mut f32, b: *const f32, n: u32);
+        }
+        launch_add_inplace(a, b, n as u32);
+        return Ok(());
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    Err(anyhow::Error::msg("CUDA kernels not compiled"))
+}
+
+/// Accumulate sum of squares *out_sq += sum(x[i]^2) on device.
+pub fn cuda_l2_norm_sq_acc(x: *const f32, out_sq: *mut f32, n: usize) -> Result<()> {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn launch_l2_norm_sq_acc(x: *const f32, out_sq: *mut f32, n: u32);
+        }
+        launch_l2_norm_sq_acc(x, out_sq, n as u32);
+        return Ok(());
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    Err(anyhow::Error::msg("CUDA kernels not compiled"))
+}
+
+/// Scale gradient in-place on device if sqrt(*norm_sq_ptr) > max_norm.
+pub fn cuda_clip_grad_by_norm_sq(
+    grad: *mut f32,
+    norm_sq_ptr: *const f32,
+    max_norm: f32,
+    n: usize,
+) -> Result<()> {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn launch_clip_grad_by_norm_sq(
+                grad: *mut f32,
+                norm_sq_ptr: *const f32,
+                max_norm: f32,
+                n: u32,
+            );
+        }
+        launch_clip_grad_by_norm_sq(grad, norm_sq_ptr, max_norm, n as u32);
+        return Ok(());
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    Err(anyhow::Error::msg("CUDA kernels not compiled"))
+}
+
 pub fn cuda_scale(x: *const f32, out: *mut f32, alpha: f32, n: usize) -> Result<()> {
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
@@ -380,6 +432,63 @@ pub fn cuda_adamw_update(
             first_moment,
             second_moment,
             gradient,
+            n as u32,
+            lr,
+            beta1,
+            beta2,
+            eps,
+            weight_decay,
+            bias_correction1,
+            bias_correction2,
+        );
+        return Ok(());
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    Err(anyhow::Error::msg("CUDA kernels not compiled"))
+}
+
+/// Fused AdamW parameter update + persistent BF16 weight shadow update.
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_adamw_update_bf16_shadow(
+    parameter: *mut f32,
+    first_moment: *mut f32,
+    second_moment: *mut f32,
+    gradient: *const f32,
+    param_bf16: *mut u16,
+    n: usize,
+    lr: f32,
+    beta1: f32,
+    beta2: f32,
+    eps: f32,
+    weight_decay: f32,
+    bias_correction1: f32,
+    bias_correction2: f32,
+) -> Result<()> {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn launch_adamw_update_bf16_shadow(
+                parameter: *mut f32,
+                first_moment: *mut f32,
+                second_moment: *mut f32,
+                gradient: *const f32,
+                param_bf16: *mut u16,
+                n: u32,
+                lr: f32,
+                beta1: f32,
+                beta2: f32,
+                eps: f32,
+                weight_decay: f32,
+                bias_correction1: f32,
+                bias_correction2: f32,
+            );
+        }
+        launch_adamw_update_bf16_shadow(
+            parameter,
+            first_moment,
+            second_moment,
+            gradient,
+            param_bf16,
             n as u32,
             lr,
             beta1,
@@ -731,52 +840,114 @@ pub fn cuda_fused_attention(
     Err(anyhow::Error::msg("CUDA kernels not compiled"))
 }
 
-/// Direct, unfused attention backward baseline.
-pub fn cuda_attention_backward(
+/// Fused multi-head attention forward pass (Tensor-Core FlashAttention-2 for d_head=64).
+pub fn cuda_flash_mha_forward(
     q: *const f32,
     k: *const f32,
     v: *const f32,
-    d_out: *const f32,
-    d_q: *mut f32,
-    d_k: *mut f32,
-    d_v: *mut f32,
-    probabilities: *mut f32,
+    out: *mut f32,
+    lse: *mut f32,
+    n_heads: usize,
     seq_len: usize,
     d_head: usize,
     scale: f32,
     causal: bool,
+    use_bf16: bool,
 ) -> Result<()> {
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
-            fn launch_attention_backward(
+            fn launch_flash_mha_forward(
                 q: *const f32,
                 k: *const f32,
                 v: *const f32,
-                d_out: *const f32,
-                d_q: *mut f32,
-                d_k: *mut f32,
-                d_v: *mut f32,
-                probabilities: *mut f32,
+                out: *mut f32,
+                lse: *mut f32,
+                n_heads: u32,
                 seq_len: u32,
                 d_head: u32,
                 scale: f32,
                 causal: u32,
+                use_bf16: u32,
             );
         }
-        launch_attention_backward(
+        launch_flash_mha_forward(
             q,
             k,
             v,
-            d_out,
-            d_q,
-            d_k,
-            d_v,
-            probabilities,
+            out,
+            lse,
+            n_heads as u32,
             seq_len as u32,
             d_head as u32,
             scale,
             causal as u32,
+            use_bf16 as u32,
+        );
+        return Ok(());
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    Err(anyhow::Error::msg("CUDA kernels not compiled"))
+}
+
+/// O(S)-memory zero-atomic FlashAttention-2 backward pass.
+pub fn cuda_flash_mha_backward(
+    q: *const f32,
+    k: *const f32,
+    v: *const f32,
+    out: *const f32,
+    d_out: *const f32,
+    lse: *const f32,
+    d_buf: *mut f32,
+    d_q: *mut f32,
+    d_k: *mut f32,
+    d_v: *mut f32,
+    n_heads: usize,
+    seq_len: usize,
+    d_head: usize,
+    scale: f32,
+    causal: bool,
+    use_bf16: bool,
+) -> Result<()> {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn launch_flash_mha_backward(
+                q: *const f32,
+                k: *const f32,
+                v: *const f32,
+                out: *const f32,
+                d_out: *const f32,
+                lse: *const f32,
+                d_buf: *mut f32,
+                d_q: *mut f32,
+                d_k: *mut f32,
+                d_v: *mut f32,
+                n_heads: u32,
+                seq_len: u32,
+                d_head: u32,
+                scale: f32,
+                causal: u32,
+                use_bf16: u32,
+            );
+        }
+        launch_flash_mha_backward(
+            q,
+            k,
+            v,
+            out,
+            d_out,
+            lse,
+            d_buf,
+            d_q,
+            d_k,
+            d_v,
+            n_heads as u32,
+            seq_len as u32,
+            d_head as u32,
+            scale,
+            causal as u32,
+            use_bf16 as u32,
         );
         return Ok(());
     }
@@ -816,62 +987,6 @@ pub fn cuda_fused_mha_forward(
             k,
             v,
             out,
-            n_heads as u32,
-            seq_len as u32,
-            d_head as u32,
-            scale,
-            causal as u32,
-        );
-        return Ok(());
-    }
-    #[cfg(not(darkforest_cuda_kernels))]
-    Err(anyhow::Error::msg("CUDA kernels not compiled"))
-}
-
-/// Fused multi-head attention backward pass.
-pub fn cuda_fused_mha_backward(
-    q: *const f32,
-    k: *const f32,
-    v: *const f32,
-    d_out: *const f32,
-    d_q: *mut f32,
-    d_k: *mut f32,
-    d_v: *mut f32,
-    probabilities: *mut f32,
-    n_heads: usize,
-    seq_len: usize,
-    d_head: usize,
-    scale: f32,
-    causal: bool,
-) -> Result<()> {
-    #[cfg(darkforest_cuda_kernels)]
-    unsafe {
-        extern "C" {
-            fn launch_fused_mha_backward(
-                q: *const f32,
-                k: *const f32,
-                v: *const f32,
-                d_out: *const f32,
-                d_q: *mut f32,
-                d_k: *mut f32,
-                d_v: *mut f32,
-                probabilities: *mut f32,
-                n_heads: u32,
-                seq_len: u32,
-                d_head: u32,
-                scale: f32,
-                causal: u32,
-            );
-        }
-        launch_fused_mha_backward(
-            q,
-            k,
-            v,
-            d_out,
-            d_q,
-            d_k,
-            d_v,
-            probabilities,
             n_heads as u32,
             seq_len as u32,
             d_head as u32,
@@ -1676,6 +1791,79 @@ pub fn cuda_lindblad_batch_rk4_f64(
     #[cfg(not(darkforest_cuda_kernels))]
     {
         let _ = (dt, steps, is_adjoint);
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}
+
+/// Fused Shared-Memory Multi-Head Delta-Rule Fast-Weight Scan on GPU (`sm_120`).
+///
+/// Each CUDA block owns one `(batch, head)` and keeps the entire `D x D` fast-weight
+/// associative matrix `M_h` in on-chip shared memory across all `T` tokens (`O(1)` VRAM).
+/// Returns `(out_flat [BH * T * D], kernel_time_us)`.
+pub fn cuda_delta_scan_fwd_host(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    alphas: &[f32],
+    betas: &[f32],
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+) -> Result<(Vec<f32>, f32)> {
+    let total = bh * seq_len * d_head;
+    if q.len() != total || k.len() != total || v.len() != total {
+        return Err(anyhow::anyhow!(
+            "q/k/v len must equal BH*T*D ({total})"
+        ));
+    }
+    if alphas.len() != bh || betas.len() != bh {
+        return Err(anyhow::anyhow!(
+            "alphas/betas len must equal BH ({bh})"
+        ));
+    }
+    if d_head == 0 || d_head > 128 {
+        return Err(anyhow::anyhow!("d_head ({d_head}) must be in 1..=128"));
+    }
+
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn run_delta_scan_fwd_host(
+                h_q: *const f32,
+                h_k: *const f32,
+                h_v: *const f32,
+                h_alphas: *const f32,
+                h_betas: *const f32,
+                h_out: *mut f32,
+                bh: i32,
+                t: i32,
+                d: i32,
+                out_kernel_us: *mut f32,
+            ) -> i32;
+        }
+        let mut out = vec![0.0f32; total];
+        let mut kernel_us = 0.0f32;
+        let rc = run_delta_scan_fwd_host(
+            q.as_ptr(),
+            k.as_ptr(),
+            v.as_ptr(),
+            alphas.as_ptr(),
+            betas.as_ptr(),
+            out.as_mut_ptr(),
+            bh as i32,
+            seq_len as i32,
+            d_head as i32,
+            &mut kernel_us,
+        );
+        if rc != 0 {
+            return Err(anyhow::anyhow!("run_delta_scan_fwd_host failed ({rc})"));
+        }
+        return Ok((out, kernel_us));
+    }
+
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (q, k, v, alphas, betas);
         Err(anyhow::Error::msg("CUDA kernels not compiled"))
     }
 }
