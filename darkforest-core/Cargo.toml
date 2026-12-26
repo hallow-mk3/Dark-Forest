@@ -86,11 +86,6 @@ name = "bench_sequence_limit"
 path = "src/bin/bench_sequence_limit.rs"
 required-features = ["cuda"]
 
-[[bin]]
-name = "bench_gpt2_e2e"
-path = "src/bin/bench_gpt2_e2e.rs"
-required-features = ["cuda"]
-
 [dependencies]
 thiserror  = { workspace = true }
 anyhow     = { workspace = true }

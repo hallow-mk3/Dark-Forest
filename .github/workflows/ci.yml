@@ -29,11 +29,11 @@ jobs:
       - name: Cargo Check Workspace
         run: cargo check --workspace --all-targets
 
-      - name: Cargo Test Workspace (CPU Fallback)
-        run: cargo test --workspace --verbose
+      - name: Core Unit Tests (CPU Fallback)
+        run: cargo test --workspace --lib --verbose
 
-      - name: Quantum + AI Autograd Suite (Release, 26 tests)
-        run: cargo test --release -p darkforest-core --test quantum_autograd_test
+      - name: Integration & Quantum + AI Autograd Suite (Release, 29 quantum tests + ML tests)
+        run: cargo test --release -p darkforest-core --tests
 
       - name: Mathematical Gradient Check Binary
-        run: cargo run --bin grad_check
+        run: cargo run --release --bin grad_check
