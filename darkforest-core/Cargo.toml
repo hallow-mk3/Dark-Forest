@@ -46,6 +46,10 @@ name = "track_qubit_drift"
 path = "src/bin/track_qubit_drift.rs"
 
 [[bin]]
+name = "track_3q_qec_drift"
+path = "src/bin/track_3q_qec_drift.rs"
+
+[[bin]]
 name = "grad_check"
 path = "src/bin/grad_check.rs"
 

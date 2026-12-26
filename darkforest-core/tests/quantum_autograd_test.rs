@@ -1980,3 +1980,58 @@ fn slow_loop_tracks_drifting_single_qubit_error_rate() {
         "adaptive fast-loop NLL ({adaptive_nll:.4}) should beat static ({static_nll:.4})"
     );
 }
+
+#[test]
+fn fast_slow_3q_lut_tracks_drifting_correlated_crosstalk() {
+    use darkforest_core::quantum::{
+        drifting_3q_noise_schedule, Fast3QubitLUTDecoder, Slow3QubitDriftTracker,
+    };
+
+    let total_windows = 60usize;
+    let test_shots = 500u32;
+    let cal_shots = 400u32;
+
+    let static_lut = Fast3QubitLUTDecoder::majority_vote();
+    let mut adaptive_lut = Fast3QubitLUTDecoder::majority_vote();
+    let mut slow_loop = Slow3QubitDriftTracker::new(0.25, 10).unwrap();
+
+    let mut static_logical_errs = 0u64;
+    let mut adaptive_logical_errs = 0u64;
+    let mut total_test_shots = 0u64;
+
+    for t in 0..total_windows {
+        let regime = drifting_3q_noise_schedule(t, total_windows);
+        let probs = regime.probs_from_zero();
+
+        // 1. Held-out test QEC cycles (strictly BEFORE slow loop sees window t)
+        let test_counts = sample_shots(&probs, test_shots, 30_000 + t as u64);
+        for (bits, &cnt) in test_counts.iter().enumerate() {
+            if cnt == 0 {
+                continue;
+            }
+            let b = bits as u8;
+            if static_lut.decode(b) != 0 {
+                static_logical_errs += cnt as u64;
+            }
+            if adaptive_lut.decode(b) != 0 {
+                adaptive_logical_errs += cnt as u64;
+            }
+            total_test_shots += cnt as u64;
+        }
+
+        // 2. Separate calibration window -> Slow Autograd Loop -> pushes 4-byte LUT
+        let cal_c = sample_shots(&probs, cal_shots, 40_000 + t as u64);
+        let cal_arr: [u32; 8] = cal_c.try_into().unwrap();
+        let new_lut = slow_loop.observe_window_and_update(&cal_arr).unwrap();
+        adaptive_lut.update_lut(new_lut);
+    }
+
+    let static_ler = (static_logical_errs as f64) / (total_test_shots as f64);
+    let adaptive_ler = (adaptive_logical_errs as f64) / (total_test_shots as f64);
+
+    // Adaptive fast/slow split must cut logical error rate dramatically vs static LUT
+    assert!(
+        adaptive_ler < 0.045 && adaptive_ler < static_ler * 0.40,
+        "adaptive 4-byte LUT LER ({adaptive_ler:.4}) should be << static LUT ({static_ler:.4})"
+    );
+}

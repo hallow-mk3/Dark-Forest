@@ -41,7 +41,11 @@ pub use channel::{
 };
 pub use complex::{ComplexValue, WirtingerGrad};
 pub use distortion::{exponential_distortion_kernel, fir_filter_pulse};
-pub use drift_loop::{drifting_error_rate, FastSingleQubitDecider, SlowDriftTracker};
+pub use drift_loop::{
+    drifting_3q_noise_schedule, drifting_error_rate, syndrome_3q, Fast3QubitLUTDecoder,
+    FastSingleQubitDecider, NoiseRegime3Q, Slow3QubitDriftTracker, SlowDriftTracker, MASK_III,
+    MASK_IIX, MASK_IXI, MASK_IXX, MASK_XII, MASK_XXI,
+};
 pub use experiment_design::{
     fim_add, fim_log_det, fim_trace, fisher_information_matrix, select_next_optimal_experiment,
     CandidateExperiment,
