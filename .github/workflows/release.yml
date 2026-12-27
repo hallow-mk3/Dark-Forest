@@ -1,0 +1,89 @@
+name: Release Artifacts (Python Wheels + Native C99/CLI Bundles)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  wheels:
+    name: Build Python Wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          args: --release --manifest-path darkforest-py/Cargo.toml --features python --out dist/wheels
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist/wheels/*.whl
+
+  native-sdk:
+    name: Build Native C99 SDK & CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive: darkforest-qec-linux-x86_64.tar.gz
+          - os: macos-latest
+            archive: darkforest-qec-macos-arm64.tar.gz
+          - os: windows-latest
+            archive: darkforest-qec-windows-x86_64.zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release shared library and CLI
+        run: |
+          cargo build --release -p darkforest-core --lib
+          cargo build --release -p darkforest-core --bin darkforest_cli
+      - name: Package Unix bundle
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p pkg/include pkg/lib pkg/bin pkg/examples
+          cp darkforest-core/include/darkforest_qec.h pkg/include/
+          cp darkforest-core/CMakeLists.txt pkg/
+          cp darkforest-core/darkforest_qec.pc.in pkg/
+          cp darkforest-core/examples/c_qec_smoke.c pkg/examples/
+          cp target/release/libdarkforest_core.* pkg/lib/
+          cp target/release/darkforest_cli pkg/bin/
+          (cd pkg && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+          tar -czf "${{ matrix.archive }}" -C pkg .
+      - name: Package Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/build_release_bundle.ps1 -CpuOnly
+          Compress-Archive -Force -Path dist/darkforest-qec-1.1.0-win64/* -DestinationPath "${{ matrix.archive }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.os }}
+          path: ${{ matrix.archive }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: [wheels, native-sdk]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/wheels-*/*.whl
+            artifacts/native-*/*.tar.gz
+            artifacts/native-*/*.zip
+          generate_release_notes: true

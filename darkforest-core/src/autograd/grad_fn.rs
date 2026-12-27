@@ -190,15 +190,69 @@ pub struct MatMulGradFn {
 
 impl GradFn for MatMulGradFn {
     fn backward(&self, grad_output: &Tensor) -> Vec<Tensor> {
-        if grad_output.is_cuda() && self.a.is_cuda() && self.b.is_cuda() {
+        if grad_output.is_cuda()
+            && self.a.is_cuda()
+            && self.b.is_cuda()
+            && self.a.ndim() == 2
+            && self.b.ndim() == 2
+            && grad_output.ndim() == 2
+        {
             #[cfg(feature = "cuda")]
             {
-                let (ga, gb) = darkforest_cuda::DeviceTensor::matmul_backward(
-                    self.a.data().device_tensor(),
-                    self.b.data().device_tensor(),
-                    grad_output.data().device_tensor(),
-                )
-                .expect("CUDA matmul backward failed");
+                let a_tmp;
+                let a_guard;
+                let a_dev = if self.a.is_contiguous()
+                    && self.a.storage_offset == 0
+                    && self.a.legacy_storage.is_some()
+                {
+                    a_guard = self.a.data();
+                    a_guard.device_tensor()
+                } else {
+                    a_tmp = darkforest_cuda::DeviceTensor::from_host(
+                        &self.a.to_vec(),
+                        self.a.shape.clone(),
+                    )
+                    .expect("CUDA upload failed");
+                    &a_tmp
+                };
+
+                let b_tmp;
+                let b_guard;
+                let b_dev = if self.b.is_contiguous()
+                    && self.b.storage_offset == 0
+                    && self.b.legacy_storage.is_some()
+                {
+                    b_guard = self.b.data();
+                    b_guard.device_tensor()
+                } else {
+                    b_tmp = darkforest_cuda::DeviceTensor::from_host(
+                        &self.b.to_vec(),
+                        self.b.shape.clone(),
+                    )
+                    .expect("CUDA upload failed");
+                    &b_tmp
+                };
+
+                let go_tmp;
+                let go_guard;
+                let go_dev = if grad_output.is_contiguous()
+                    && grad_output.storage_offset == 0
+                    && grad_output.legacy_storage.is_some()
+                {
+                    go_guard = grad_output.data();
+                    go_guard.device_tensor()
+                } else {
+                    go_tmp = darkforest_cuda::DeviceTensor::from_host(
+                        &grad_output.to_vec(),
+                        grad_output.shape.clone(),
+                    )
+                    .expect("CUDA upload failed");
+                    &go_tmp
+                };
+
+                let (ga, gb) =
+                    darkforest_cuda::DeviceTensor::matmul_backward(a_dev, b_dev, go_dev)
+                        .expect("CUDA matmul backward failed");
                 return vec![Tensor::from_cuda(ga), Tensor::from_cuda(gb)];
             }
         }

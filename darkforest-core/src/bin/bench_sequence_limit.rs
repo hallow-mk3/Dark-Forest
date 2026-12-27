@@ -54,10 +54,15 @@ fn main() -> Result<()> {
     let d_model = n_heads * d_head; // 768
     let scale = 1.0f32 / (d_head as f32).sqrt();
     let causal = true;
+    let use_bf16 = std::env::args().any(|a| a == "--bf16");
 
     println!(
-        "Config: Heads = {}, Head Dim = {}, d_model = {}, Causal = {}",
-        n_heads, d_head, d_model, causal
+        "Config: Heads = {}, Head Dim = {}, d_model = {}, Causal = {}, Precision = {}",
+        n_heads,
+        d_head,
+        d_model,
+        causal,
+        if use_bf16 { "BF16 PTX" } else { "TF32" }
     );
     println!("--------------------------------------------------------------------------------\n");
 
@@ -141,19 +146,45 @@ fn main() -> Result<()> {
         let mut latencies: Vec<f64> = Vec::new();
         let mut exec_failed = false;
 
+        let run_kernel = s <= 131_072;
+        let mut lse = if use_bf16 && run_kernel {
+            DeviceTensor::zeros(vec![n_heads, s]).ok()
+        } else {
+            None
+        };
+        let lse_ptr = lse
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |t| t.as_mut_ptr());
+
         // Skip extra warmup for very large sequences to avoid redundant compute
         if s <= 16_384 {
-            let warmup_res = kernels::cuda_fused_mha_forward(
-                q.as_ptr(),
-                k.as_ptr(),
-                v.as_ptr(),
-                out.as_mut_ptr(),
-                n_heads,
-                s,
-                d_head,
-                scale,
-                causal,
-            );
+            let warmup_res = if use_bf16 {
+                kernels::cuda_flash_mha_forward(
+                    q.as_ptr(),
+                    k.as_ptr(),
+                    v.as_ptr(),
+                    out.as_mut_ptr(),
+                    lse_ptr,
+                    n_heads,
+                    s,
+                    d_head,
+                    scale,
+                    causal,
+                    true,
+                )
+            } else {
+                kernels::cuda_fused_mha_forward(
+                    q.as_ptr(),
+                    k.as_ptr(),
+                    v.as_ptr(),
+                    out.as_mut_ptr(),
+                    n_heads,
+                    s,
+                    d_head,
+                    scale,
+                    causal,
+                )
+            };
             if let Err(e) = warmup_res {
                 println!("CUDA Execution Error: {:?}", e);
                 results.push(BenchResult {
@@ -169,7 +200,6 @@ fn main() -> Result<()> {
             cuda_sync().ok();
         }
 
-        let run_kernel = s <= 131_072;
         // NOTE: for S > 131,072, we only verify allocation — the kernel is not launched.
         // This avoids prohibitively long runtimes (S=262K would take ~6+ hours at O(S²) CUDA ops).
         // The working-set allocation itself (4 × S × d_model bytes) already exceeds 8 GB at S=2M,
@@ -181,17 +211,33 @@ fn main() -> Result<()> {
                 if let Ok(ref t) = timer {
                     t.start().ok();
                 }
-                let launch_res = kernels::cuda_fused_mha_forward(
-                    q.as_ptr(),
-                    k.as_ptr(),
-                    v.as_ptr(),
-                    out.as_mut_ptr(),
-                    n_heads,
-                    s,
-                    d_head,
-                    scale,
-                    causal,
-                );
+                let launch_res = if use_bf16 {
+                    kernels::cuda_flash_mha_forward(
+                        q.as_ptr(),
+                        k.as_ptr(),
+                        v.as_ptr(),
+                        out.as_mut_ptr(),
+                        lse_ptr,
+                        n_heads,
+                        s,
+                        d_head,
+                        scale,
+                        causal,
+                        true,
+                    )
+                } else {
+                    kernels::cuda_fused_mha_forward(
+                        q.as_ptr(),
+                        k.as_ptr(),
+                        v.as_ptr(),
+                        out.as_mut_ptr(),
+                        n_heads,
+                        s,
+                        d_head,
+                        scale,
+                        causal,
+                    )
+                };
                 if let Err(e) = launch_res {
                     println!("Kernel launch failed during run: {:?}", e);
                     exec_failed = true;
@@ -319,7 +365,11 @@ fn main() -> Result<()> {
             d_head,
             d_model,
             causal,
-            precision: "Float32".to_string(),
+            precision: if use_bf16 {
+                "BF16".to_string()
+            } else {
+                "Float32".to_string()
+            },
             scope: "kernel_isolation".to_string(),
             description: "Fused online-softmax attention forward pass in isolation (Q, K, V, Out tensors only)".to_string(),
         },

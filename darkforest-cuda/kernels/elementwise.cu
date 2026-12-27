@@ -504,4 +504,123 @@ extern "C" void launch_argmax_1d(
     kernel_argmax_1d<<<1, threads>>>(x, out_idx, n);
 }
 
+// ---------------------------------------------------------------------------
+// In-place Elementwise Add: a[i] += b[i] — float4 vectorized, zero temp alloc
+// ---------------------------------------------------------------------------
+__global__ void kernel_add_inplace(
+    float* __restrict__ a,
+    const float* __restrict__ b,
+    uint32_t n
+) {
+    uint32_t idx = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
+    if (idx + 4 <= n) {
+        float4 va = *reinterpret_cast<const float4*>(a + idx);
+        float4 vb = *reinterpret_cast<const float4*>(b + idx);
+        va.x += vb.x;
+        va.y += vb.y;
+        va.z += vb.z;
+        va.w += vb.w;
+        *reinterpret_cast<float4*>(a + idx) = va;
+    } else {
+        for (uint32_t i = idx; i < n; ++i) {
+            a[i] += b[i];
+        }
+    }
+}
+
+extern "C" void launch_add_inplace(float* a, const float* b, uint32_t n) {
+    if (n == 0) return;
+    uint32_t threads = 256;
+    uint32_t blocks  = ((n + 3) / 4 + threads - 1) / threads;
+    if (blocks == 0) blocks = 1;
+    kernel_add_inplace<<<blocks, threads>>>(a, b, n);
+}
+
+// ---------------------------------------------------------------------------
+// On-device L2 Norm Squared Accumulator: *out_sq += sum(x[i]^2)
+// Caller zeros *out_sq once before accumulating across all parameter tensors.
+// ---------------------------------------------------------------------------
+__global__ void kernel_l2_norm_sq_acc(
+    const float* __restrict__ x,
+    float* __restrict__ out_sq,
+    uint32_t n
+) {
+    __shared__ float warp_sums[32];
+    float local_sum = 0.0f;
+
+    uint32_t stride = blockDim.x * gridDim.x;
+    for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        float v = x[i];
+        local_sum = fmaf(v, v, local_sum);
+    }
+
+    local_sum = warp_reduce_sum_elem(local_sum);
+    uint32_t lane = threadIdx.x & 31;
+    uint32_t warp = threadIdx.x >> 5;
+    if (lane == 0) {
+        warp_sums[warp] = local_sum;
+    }
+    __syncthreads();
+
+    if (warp == 0) {
+        uint32_t num_warps = (blockDim.x + 31) >> 5;
+        float val = (lane < num_warps) ? warp_sums[lane] : 0.0f;
+        val = warp_reduce_sum_elem(val);
+        if (lane == 0 && val != 0.0f) {
+            atomicAdd(out_sq, val);
+        }
+    }
+}
+
+extern "C" void launch_l2_norm_sq_acc(const float* x, float* out_sq, uint32_t n) {
+    if (n == 0) return;
+    uint32_t threads = 256;
+    uint32_t blocks  = (n + threads - 1) / threads;
+    if (blocks > 1024) blocks = 1024;
+    if (blocks == 0) blocks = 1;
+    kernel_l2_norm_sq_acc<<<blocks, threads>>>(x, out_sq, n);
+}
+
+// ---------------------------------------------------------------------------
+// On-device Gradient Clipping: if sqrt(*norm_sq_ptr) > max_norm, scale grad
+// ---------------------------------------------------------------------------
+__global__ void kernel_clip_grad_by_norm_sq(
+    float* __restrict__ grad,
+    const float* __restrict__ norm_sq_ptr,
+    float max_norm,
+    uint32_t n
+) {
+    float norm = sqrtf(*norm_sq_ptr);
+    if (norm <= max_norm) return;
+    float scale = max_norm / (norm + 1e-8f);
+
+    uint32_t idx = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
+    if (idx + 4 <= n) {
+        float4 vg = *reinterpret_cast<const float4*>(grad + idx);
+        vg.x *= scale;
+        vg.y *= scale;
+        vg.z *= scale;
+        vg.w *= scale;
+        *reinterpret_cast<float4*>(grad + idx) = vg;
+    } else {
+        for (uint32_t i = idx; i < n; ++i) {
+            grad[i] *= scale;
+        }
+    }
+}
+
+extern "C" void launch_clip_grad_by_norm_sq(
+    float* grad,
+    const float* norm_sq_ptr,
+    float max_norm,
+    uint32_t n
+) {
+    if (n == 0) return;
+    uint32_t threads = 256;
+    uint32_t blocks  = ((n + 3) / 4 + threads - 1) / threads;
+    if (blocks == 0) blocks = 1;
+    kernel_clip_grad_by_norm_sq<<<blocks, threads>>>(grad, norm_sq_ptr, max_norm, n);
+}
+
+
 

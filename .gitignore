@@ -27,6 +27,11 @@ benchmark/*.json
 *.log
 logs/
 
+# Native C/MSVC build artifacts
+*.obj
+*.exe
+*.pdb
+
 # Downloaded public QPU hardware datasets (re-fetch via scripts/fetch_google_willow_d3.py)
 data/google_willow*/
 

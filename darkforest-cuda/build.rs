@@ -188,6 +188,7 @@ fn main() {
         "quantization.cu",
         "quantum_adjoint.cu",
         "delta_scan.cu",
+        "qec_bp.cu",
     ];
 
     for kernel in &kernels {

@@ -10,6 +10,7 @@
 //     call darkforest_sync() once at step boundary from the Rust side.
 
 #include <cuda_runtime.h>
+#include <cuda_bf16.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -363,6 +364,98 @@ extern "C" void launch_adamw_update(
 }
 
 // ---------------------------------------------------------------------------
+// AdamW parameter update + fused BF16 weight shadow update
+// ---------------------------------------------------------------------------
+__global__ void kernel_adamw_update_bf16_shadow(
+    float* __restrict__ parameter,
+    float* __restrict__ first_moment,
+    float* __restrict__ second_moment,
+    const float* __restrict__ gradient,
+    uint16_t* __restrict__ param_bf16,
+    uint32_t n,
+    float lr,
+    float beta1,
+    float beta2,
+    float eps,
+    float weight_decay,
+    float bias_correction1,
+    float bias_correction2
+) {
+    uint32_t idx = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
+    float one_minus_beta1 = 1.0f - beta1;
+    float one_minus_beta2 = 1.0f - beta2;
+    float decay_factor    = 1.0f - lr * weight_decay;
+
+    if (idx + 4 <= n) {
+        float4 p = *reinterpret_cast<const float4*>(parameter + idx);
+        float4 m = *reinterpret_cast<const float4*>(first_moment + idx);
+        float4 v = *reinterpret_cast<const float4*>(second_moment + idx);
+        float4 g = *reinterpret_cast<const float4*>(gradient + idx);
+
+        #define STEP_ADAMW_BF16(px, mx, vx, gx) { \
+            mx = beta1 * mx + one_minus_beta1 * gx; \
+            vx = beta2 * vx + one_minus_beta2 * (gx * gx); \
+            float m_hat = mx / bias_correction1; \
+            float v_hat = vx / bias_correction2; \
+            px = px * decay_factor - lr * m_hat / (sqrtf(v_hat) + eps); \
+        }
+
+        STEP_ADAMW_BF16(p.x, m.x, v.x, g.x);
+        STEP_ADAMW_BF16(p.y, m.y, v.y, g.y);
+        STEP_ADAMW_BF16(p.z, m.z, v.z, g.z);
+        STEP_ADAMW_BF16(p.w, m.w, v.w, g.w);
+        #undef STEP_ADAMW_BF16
+
+        *reinterpret_cast<float4*>(parameter + idx)     = p;
+        *reinterpret_cast<float4*>(first_moment + idx)  = m;
+        *reinterpret_cast<float4*>(second_moment + idx) = v;
+
+        __nv_bfloat16* bf = reinterpret_cast<__nv_bfloat16*>(param_bf16);
+        *reinterpret_cast<__nv_bfloat162*>(bf + idx)     = __floats2bfloat162_rn(p.x, p.y);
+        *reinterpret_cast<__nv_bfloat162*>(bf + idx + 2) = __floats2bfloat162_rn(p.z, p.w);
+    } else {
+        __nv_bfloat16* bf = reinterpret_cast<__nv_bfloat16*>(param_bf16);
+        for (uint32_t i = idx; i < n; ++i) {
+            float grad = gradient[i];
+            float m = beta1 * first_moment[i] + one_minus_beta1 * grad;
+            float v = beta2 * second_moment[i] + one_minus_beta2 * grad * grad;
+            first_moment[i]  = m;
+            second_moment[i] = v;
+            float m_hat = m / bias_correction1;
+            float v_hat = v / bias_correction2;
+            float p_new = parameter[i] * decay_factor - lr * m_hat / (sqrtf(v_hat) + eps);
+            parameter[i] = p_new;
+            bf[i] = __float2bfloat16_rn(p_new);
+        }
+    }
+}
+
+extern "C" void launch_adamw_update_bf16_shadow(
+    float* parameter,
+    float* first_moment,
+    float* second_moment,
+    const float* gradient,
+    uint16_t* param_bf16,
+    uint32_t n,
+    float lr,
+    float beta1,
+    float beta2,
+    float eps,
+    float weight_decay,
+    float bias_correction1,
+    float bias_correction2
+) {
+    uint32_t threads = 256;
+    uint32_t blocks  = ((n + 3) / 4 + threads - 1) / threads;
+    if (blocks == 0) blocks = 1;
+    kernel_adamw_update_bf16_shadow<<<blocks, threads>>>(
+        parameter, first_moment, second_moment, gradient, param_bf16, n,
+        lr, beta1, beta2, eps, weight_decay,
+        bias_correction1, bias_correction2
+    );
+}
+
+// ---------------------------------------------------------------------------
 // High-Throughput GEMV Forward: out = weight * x + bias
 //
 // Optimized for single-token (batch = 1) decode passes.
@@ -422,4 +515,4 @@ extern "C" void launch_gemv_forward(
     kernel_gemv_forward<<<blocks, threads>>>(
         x, weight, bias, out, in_features, out_features, has_bias
     );
-}
+}

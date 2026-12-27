@@ -715,14 +715,26 @@ impl DeviceTensor {
         if self.shape != other.shape {
             return Err(anyhow!("DeviceTensor::add_inplace shape mismatch"));
         }
-        let tmp = DeviceTensor::zeros(self.shape.clone())?;
-        kernels::cuda_add(
-            self.as_ptr(),
-            other.as_ptr(),
-            tmp.as_mut_ptr(),
+        kernels::cuda_add_inplace(self.as_mut_ptr(), other.as_ptr(), self.numel())
+    }
+
+    pub fn l2_norm_sq_acc(&self, out_sq: &mut DeviceTensor) -> Result<()> {
+        if out_sq.numel() != 1 {
+            return Err(anyhow!("l2_norm_sq_acc requires scalar [1] output tensor"));
+        }
+        kernels::cuda_l2_norm_sq_acc(self.as_ptr(), out_sq.as_mut_ptr(), self.numel())
+    }
+
+    pub fn clip_grad_by_norm_sq(&mut self, norm_sq: &DeviceTensor, max_norm: f32) -> Result<()> {
+        if norm_sq.numel() != 1 {
+            return Err(anyhow!("clip_grad_by_norm_sq requires scalar [1] norm_sq tensor"));
+        }
+        kernels::cuda_clip_grad_by_norm_sq(
+            self.as_mut_ptr(),
+            norm_sq.as_ptr(),
+            max_norm,
             self.numel(),
-        )?;
-        self.copy_from(&tmp)
+        )
     }
 
     pub fn scale(&self, alpha: f32) -> Result<DeviceTensor> {
@@ -1437,6 +1449,729 @@ impl DeviceTensor {
         }
     }
 
+    /// BF16 mixed-precision linear slice: out_chunk = x[start_row..+chunk_rows] @ W^T.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_slice_bf16_into(
+        x: &DeviceTensor,
+        start_row: usize,
+        chunk_rows: usize,
+        weight: &DeviceTensor,
+        out_chunk: &mut DeviceTensor,
+        x_bf16: &mut memory::CudaBuffer,
+        w_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        let in_features = x.shape[1];
+        let out_features = weight.shape[0];
+        if weight.shape[1] != in_features || out_chunk.shape[1] != out_features {
+            return Err(anyhow!("linear_slice_bf16_into shape mismatch"));
+        }
+
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            use std::ffi::c_void;
+            let x_ptr = x.as_ptr().add(start_row * in_features);
+            kernels::cuda_f32_to_bf16(x_ptr, x_bf16.as_bf16_mut_ptr(), chunk_rows * in_features)?;
+            kernels::cuda_f32_to_bf16(weight.as_ptr(), w_bf16.as_bf16_mut_ptr(), weight.numel())?;
+
+            let handle = get_cublas_handle()?;
+            let alpha = 1.0f32;
+            let beta = 0.0f32;
+            let status = cublas::cublasGemmEx(
+                handle,
+                cublas::CUBLAS_OP_T,
+                cublas::CUBLAS_OP_N,
+                out_features as i32,
+                chunk_rows as i32,
+                in_features as i32,
+                &alpha as *const f32 as *const c_void,
+                w_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                in_features as i32,
+                x_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                in_features as i32,
+                &beta as *const f32 as *const c_void,
+                out_chunk.as_mut_ptr() as *mut c_void,
+                cublas::CUDA_R_32F,
+                out_features as i32,
+                cublas::CUBLAS_COMPUTE_32F,
+                cublas::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+            );
+            if status != 0 {
+                return Err(anyhow!("cublasGemmEx linear_slice_bf16 failed: {status}"));
+            }
+            return Ok(());
+        }
+
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (x_bf16, w_bf16);
+            Self::linear_slice_into(x, start_row, chunk_rows, weight, out_chunk)
+        }
+    }
+
+    /// BF16 mixed-precision linear backward: overwrites `grad_x`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_backward_bf16_into(
+        x: &DeviceTensor,
+        weight: &DeviceTensor,
+        grad_out: &DeviceTensor,
+        grad_x: &mut DeviceTensor,
+        grad_weight: &mut DeviceTensor,
+        grad_bias: Option<&mut DeviceTensor>,
+        x_bf16: &mut memory::CudaBuffer,
+        w_bf16: &mut memory::CudaBuffer,
+        g_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        Self::linear_backward_bf16_inner(
+            x, weight, grad_out, grad_x, grad_weight, grad_bias, 0.0f32, x_bf16, w_bf16, g_bf16,
+        )
+    }
+
+    /// BF16 mixed-precision linear backward: accumulates into `grad_x` (`beta = 1.0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_backward_bf16_accumulate_into(
+        x: &DeviceTensor,
+        weight: &DeviceTensor,
+        grad_out: &DeviceTensor,
+        grad_x: &mut DeviceTensor,
+        grad_weight: &mut DeviceTensor,
+        grad_bias: Option<&mut DeviceTensor>,
+        x_bf16: &mut memory::CudaBuffer,
+        w_bf16: &mut memory::CudaBuffer,
+        g_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        Self::linear_backward_bf16_inner(
+            x, weight, grad_out, grad_x, grad_weight, grad_bias, 1.0f32, x_bf16, w_bf16, g_bf16,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn linear_backward_bf16_inner(
+        x: &DeviceTensor,
+        weight: &DeviceTensor,
+        grad_out: &DeviceTensor,
+        grad_x: &mut DeviceTensor,
+        grad_weight: &mut DeviceTensor,
+        grad_bias: Option<&mut DeviceTensor>,
+        beta_x: f32,
+        x_bf16: &mut memory::CudaBuffer,
+        w_bf16: &mut memory::CudaBuffer,
+        g_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        let batch = x.shape[0];
+        let in_features = x.shape[1];
+        let out_features = weight.shape[0];
+
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            use std::ffi::c_void;
+            kernels::cuda_f32_to_bf16(x.as_ptr(), x_bf16.as_bf16_mut_ptr(), x.numel())?;
+            kernels::cuda_f32_to_bf16(weight.as_ptr(), w_bf16.as_bf16_mut_ptr(), weight.numel())?;
+            kernels::cuda_f32_to_bf16(grad_out.as_ptr(), g_bf16.as_bf16_mut_ptr(), grad_out.numel())?;
+
+            let handle = get_cublas_handle()?;
+            let alpha = 1.0f32;
+            let beta_w = 0.0f32;
+
+            // 1. grad_x = grad_out @ weight (+ beta_x * grad_x)
+            let status = cublas::cublasGemmEx(
+                handle,
+                cublas::CUBLAS_OP_N,
+                cublas::CUBLAS_OP_N,
+                in_features as i32,
+                batch as i32,
+                out_features as i32,
+                &alpha as *const f32 as *const c_void,
+                w_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                in_features as i32,
+                g_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                out_features as i32,
+                &beta_x as *const f32 as *const c_void,
+                grad_x.as_mut_ptr() as *mut c_void,
+                cublas::CUDA_R_32F,
+                in_features as i32,
+                cublas::CUBLAS_COMPUTE_32F,
+                cublas::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+            );
+            if status != 0 {
+                return Err(anyhow!("cublasGemmEx linear_backward grad_x failed: {status}"));
+            }
+
+            // 2. grad_weight = grad_out^T @ x
+            let status2 = cublas::cublasGemmEx(
+                handle,
+                cublas::CUBLAS_OP_N,
+                cublas::CUBLAS_OP_T,
+                in_features as i32,
+                out_features as i32,
+                batch as i32,
+                &alpha as *const f32 as *const c_void,
+                x_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                in_features as i32,
+                g_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                out_features as i32,
+                &beta_w as *const f32 as *const c_void,
+                grad_weight.as_mut_ptr() as *mut c_void,
+                cublas::CUDA_R_32F,
+                in_features as i32,
+                cublas::CUBLAS_COMPUTE_32F,
+                cublas::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+            );
+            if status2 != 0 {
+                return Err(anyhow!("cublasGemmEx linear_backward grad_weight failed: {status2}"));
+            }
+
+            // 3. grad_bias = sum_rows(grad_out)
+            if let Some(gb) = grad_bias {
+                extern "C" {
+                    fn launch_linear_grad_bias(
+                        grad_out: *const f32,
+                        grad_bias: *mut f32,
+                        batch: u32,
+                        out_features: u32,
+                    );
+                }
+                launch_linear_grad_bias(
+                    grad_out.as_ptr(),
+                    gb.as_mut_ptr(),
+                    batch as u32,
+                    out_features as u32,
+                );
+            }
+            return Ok(());
+        }
+
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (x_bf16, w_bf16, g_bf16);
+            if beta_x != 0.0 {
+                Self::linear_backward_accumulate_into(x, weight, grad_out, grad_x, grad_weight, grad_bias)
+            } else {
+                Self::linear_backward_into(x, weight, grad_out, grad_x, grad_weight, grad_bias)
+            }
+        }
+    }
+
+    /// BF16 mixed-precision chunked LM-head backward.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_backward_chunk_bf16_into(
+        x: &DeviceTensor,
+        start_row: usize,
+        chunk_rows: usize,
+        weight: &DeviceTensor,
+        chunk_d_logits: &DeviceTensor,
+        d_x: &mut DeviceTensor,
+        d_weight: &mut DeviceTensor,
+        is_first_chunk: bool,
+        x_bf16: &mut memory::CudaBuffer,
+        w_bf16: &mut memory::CudaBuffer,
+        g_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        let in_features = x.shape[1];
+        let out_features = weight.shape[0];
+
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            use std::ffi::c_void;
+            let x_ptr = x.as_ptr().add(start_row * in_features);
+            let d_x_ptr = d_x.as_mut_ptr().add(start_row * in_features);
+
+            kernels::cuda_f32_to_bf16(x_ptr, x_bf16.as_bf16_mut_ptr(), chunk_rows * in_features)?;
+            kernels::cuda_f32_to_bf16(weight.as_ptr(), w_bf16.as_bf16_mut_ptr(), weight.numel())?;
+            kernels::cuda_f32_to_bf16(
+                chunk_d_logits.as_ptr(),
+                g_bf16.as_bf16_mut_ptr(),
+                chunk_rows * out_features,
+            )?;
+
+            let handle = get_cublas_handle()?;
+            let alpha = 1.0f32;
+            let beta_w = if is_first_chunk { 0.0f32 } else { 1.0f32 };
+            let beta_x = 0.0f32;
+
+            let status_x = cublas::cublasGemmEx(
+                handle,
+                cublas::CUBLAS_OP_N,
+                cublas::CUBLAS_OP_N,
+                in_features as i32,
+                chunk_rows as i32,
+                out_features as i32,
+                &alpha as *const f32 as *const c_void,
+                w_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                in_features as i32,
+                g_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                out_features as i32,
+                &beta_x as *const f32 as *const c_void,
+                d_x_ptr as *mut c_void,
+                cublas::CUDA_R_32F,
+                in_features as i32,
+                cublas::CUBLAS_COMPUTE_32F,
+                cublas::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+            );
+            if status_x != 0 {
+                return Err(anyhow!("cublasGemmEx linear_backward_chunk d_x failed: {status_x}"));
+            }
+
+            let status_w = cublas::cublasGemmEx(
+                handle,
+                cublas::CUBLAS_OP_N,
+                cublas::CUBLAS_OP_T,
+                in_features as i32,
+                out_features as i32,
+                chunk_rows as i32,
+                &alpha as *const f32 as *const c_void,
+                x_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                in_features as i32,
+                g_bf16.as_ptr() as *const c_void,
+                cublas::CUDA_R_16BF,
+                out_features as i32,
+                &beta_w as *const f32 as *const c_void,
+                d_weight.as_mut_ptr() as *mut c_void,
+                cublas::CUDA_R_32F,
+                in_features as i32,
+                cublas::CUBLAS_COMPUTE_32F,
+                cublas::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+            );
+            if status_w != 0 {
+                return Err(anyhow!("cublasGemmEx linear_backward_chunk d_weight failed: {status_w}"));
+            }
+            return Ok(());
+        }
+
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (x_bf16, w_bf16, g_bf16);
+            Self::linear_backward_chunk_into(
+                x, start_row, chunk_rows, weight, chunk_d_logits, d_x, d_weight, is_first_chunk,
+            )
+        }
+    }
+
+    /// Cast an FP32 `DeviceTensor` into a preallocated BF16 `CudaBuffer`.
+    pub fn cast_to_bf16(&self, dst: &mut memory::CudaBuffer) -> Result<()> {
+        let needed = self.numel() * std::mem::size_of::<u16>();
+        if dst.bytes < needed {
+            return Err(anyhow!(
+                "cast_to_bf16: dst buffer {} bytes < needed {} bytes",
+                dst.bytes,
+                needed
+            ));
+        }
+        kernels::cuda_f32_to_bf16(self.as_ptr(), dst.as_bf16_mut_ptr(), self.numel())
+    }
+
+    #[cfg(darkforest_cuda_kernels)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn cublas_bf16_forward_raw(
+        w_bf16_ptr: *const u16,
+        x_bf16_ptr: *const u16,
+        out_ptr: *mut f32,
+        batch: usize,
+        in_features: usize,
+        out_features: usize,
+        bias: Option<&DeviceTensor>,
+    ) -> Result<()> {
+        use std::ffi::c_void;
+        let handle = get_cublas_handle()?;
+        let alpha = 1.0f32;
+        let beta = 0.0f32;
+        let status = cublas::cublasGemmEx(
+            handle,
+            cublas::CUBLAS_OP_T,
+            cublas::CUBLAS_OP_N,
+            out_features as i32,
+            batch as i32,
+            in_features as i32,
+            &alpha as *const f32 as *const c_void,
+            w_bf16_ptr as *const c_void,
+            cublas::CUDA_R_16BF,
+            in_features as i32,
+            x_bf16_ptr as *const c_void,
+            cublas::CUDA_R_16BF,
+            in_features as i32,
+            &beta as *const f32 as *const c_void,
+            out_ptr as *mut c_void,
+            cublas::CUDA_R_32F,
+            out_features as i32,
+            cublas::CUBLAS_COMPUTE_32F,
+            cublas::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+        );
+        if status != 0 {
+            return Err(anyhow!("cublasGemmEx BF16 forward failed: {status}"));
+        }
+        if let Some(b) = bias {
+            kernels::cuda_add_bias(out_ptr as *const f32, b.as_ptr(), out_ptr, batch, out_features)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(darkforest_cuda_kernels)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn cublas_bf16_backward_raw(
+        x_bf16_ptr: *const u16,
+        w_bf16_ptr: *const u16,
+        g_bf16_ptr: *const u16,
+        grad_out_ptr: *const f32,
+        grad_x_ptr: *mut f32,
+        grad_weight_ptr: *mut f32,
+        grad_bias: Option<&mut DeviceTensor>,
+        batch: usize,
+        in_features: usize,
+        out_features: usize,
+        beta_x: f32,
+        beta_w: f32,
+    ) -> Result<()> {
+        use std::ffi::c_void;
+        let handle = get_cublas_handle()?;
+        let alpha = 1.0f32;
+        let status_x = cublas::cublasGemmEx(
+            handle,
+            cublas::CUBLAS_OP_N,
+            cublas::CUBLAS_OP_N,
+            in_features as i32,
+            batch as i32,
+            out_features as i32,
+            &alpha as *const f32 as *const c_void,
+            w_bf16_ptr as *const c_void,
+            cublas::CUDA_R_16BF,
+            in_features as i32,
+            g_bf16_ptr as *const c_void,
+            cublas::CUDA_R_16BF,
+            out_features as i32,
+            &beta_x as *const f32 as *const c_void,
+            grad_x_ptr as *mut c_void,
+            cublas::CUDA_R_32F,
+            in_features as i32,
+            cublas::CUBLAS_COMPUTE_32F,
+            cublas::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+        );
+        if status_x != 0 {
+            return Err(anyhow!("cublasGemmEx BF16 backward d_x failed: {status_x}"));
+        }
+
+        let status_w = cublas::cublasGemmEx(
+            handle,
+            cublas::CUBLAS_OP_N,
+            cublas::CUBLAS_OP_T,
+            in_features as i32,
+            out_features as i32,
+            batch as i32,
+            &alpha as *const f32 as *const c_void,
+            x_bf16_ptr as *const c_void,
+            cublas::CUDA_R_16BF,
+            in_features as i32,
+            g_bf16_ptr as *const c_void,
+            cublas::CUDA_R_16BF,
+            out_features as i32,
+            &beta_w as *const f32 as *const c_void,
+            grad_weight_ptr as *mut c_void,
+            cublas::CUDA_R_32F,
+            in_features as i32,
+            cublas::CUBLAS_COMPUTE_32F,
+            cublas::CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+        );
+        if status_w != 0 {
+            return Err(anyhow!("cublasGemmEx BF16 backward d_weight failed: {status_w}"));
+        }
+
+        if let Some(gb) = grad_bias {
+            extern "C" {
+                fn launch_linear_grad_bias(
+                    grad_out: *const f32,
+                    grad_bias: *mut f32,
+                    batch: u32,
+                    out_features: u32,
+                );
+            }
+            launch_linear_grad_bias(grad_out_ptr, gb.as_mut_ptr(), batch as u32, out_features as u32);
+        }
+        Ok(())
+    }
+
+    /// BF16 linear forward using a persistent precast BF16 weight shadow (casts X only).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_bf16_precast_w_into(
+        &self,
+        weight_bf16: &memory::CudaBuffer,
+        weight_shape: &[usize],
+        bias: Option<&DeviceTensor>,
+        out: &mut DeviceTensor,
+        x_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        let in_features = *self
+            .shape
+            .last()
+            .ok_or_else(|| anyhow!("linear_bf16_precast_w: empty x shape"))?;
+        let batch = self.numel() / in_features;
+        let out_features = *weight_shape
+            .first()
+            .ok_or_else(|| anyhow!("linear_bf16_precast_w: empty weight shape"))?;
+        if out.numel() != batch * out_features {
+            return Err(anyhow!("linear_bf16_precast_w: output shape mismatch"));
+        }
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            kernels::cuda_f32_to_bf16(self.as_ptr(), x_bf16.as_bf16_mut_ptr(), self.numel())?;
+            return Self::cublas_bf16_forward_raw(
+                weight_bf16.as_bf16_ptr(),
+                x_bf16.as_bf16_ptr(),
+                out.as_mut_ptr(),
+                batch,
+                in_features,
+                out_features,
+                bias,
+            );
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (weight_bf16, bias, out, x_bf16);
+            Err(anyhow!("CUDA kernels not compiled"))
+        }
+    }
+
+    /// BF16 linear forward using ALREADY-cast BF16 X and persistent BF16 weight shadow (zero casts).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_bf16_precast_xw_into(
+        x_bf16: &memory::CudaBuffer,
+        batch: usize,
+        in_features: usize,
+        weight_bf16: &memory::CudaBuffer,
+        out_features: usize,
+        bias: Option<&DeviceTensor>,
+        out: &mut DeviceTensor,
+    ) -> Result<()> {
+        if out.numel() != batch * out_features {
+            return Err(anyhow!("linear_bf16_precast_xw: output shape mismatch"));
+        }
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            return Self::cublas_bf16_forward_raw(
+                weight_bf16.as_bf16_ptr(),
+                x_bf16.as_bf16_ptr(),
+                out.as_mut_ptr(),
+                batch,
+                in_features,
+                out_features,
+                bias,
+            );
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (x_bf16, batch, in_features, weight_bf16, out_features, bias, out);
+            Err(anyhow!("CUDA kernels not compiled"))
+        }
+    }
+
+    /// BF16 linear slice forward using persistent BF16 weight shadow (casts X chunk only).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_slice_bf16_precast_w_into(
+        x: &DeviceTensor,
+        start_row: usize,
+        chunk_rows: usize,
+        weight_bf16: &memory::CudaBuffer,
+        weight_shape: &[usize],
+        out_chunk: &mut DeviceTensor,
+        x_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        let in_features = x.shape[1];
+        let out_features = weight_shape[0];
+        if weight_shape[1] != in_features || out_chunk.shape[1] != out_features {
+            return Err(anyhow!("linear_slice_bf16_precast_w_into shape mismatch"));
+        }
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            let x_ptr = x.as_ptr().add(start_row * in_features);
+            kernels::cuda_f32_to_bf16(x_ptr, x_bf16.as_bf16_mut_ptr(), chunk_rows * in_features)?;
+            return Self::cublas_bf16_forward_raw(
+                weight_bf16.as_bf16_ptr(),
+                x_bf16.as_bf16_ptr(),
+                out_chunk.as_mut_ptr(),
+                chunk_rows,
+                in_features,
+                out_features,
+                None,
+            );
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (start_row, chunk_rows, weight_bf16, out_chunk, x_bf16);
+            Err(anyhow!("CUDA kernels not compiled"))
+        }
+    }
+
+    /// BF16 linear backward using persistent BF16 weight shadow (casts X and grad_out only).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_backward_bf16_precast_w_into(
+        x: &DeviceTensor,
+        weight_bf16: &memory::CudaBuffer,
+        weight_shape: &[usize],
+        grad_out: &DeviceTensor,
+        grad_x: &mut DeviceTensor,
+        grad_weight: &mut DeviceTensor,
+        grad_bias: Option<&mut DeviceTensor>,
+        x_bf16: &mut memory::CudaBuffer,
+        g_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        let batch = x.shape[0];
+        let in_features = x.shape[1];
+        let out_features = weight_shape[0];
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            kernels::cuda_f32_to_bf16(x.as_ptr(), x_bf16.as_bf16_mut_ptr(), x.numel())?;
+            kernels::cuda_f32_to_bf16(grad_out.as_ptr(), g_bf16.as_bf16_mut_ptr(), grad_out.numel())?;
+            return Self::cublas_bf16_backward_raw(
+                x_bf16.as_bf16_ptr(),
+                weight_bf16.as_bf16_ptr(),
+                g_bf16.as_bf16_ptr(),
+                grad_out.as_ptr(),
+                grad_x.as_mut_ptr(),
+                grad_weight.as_mut_ptr(),
+                grad_bias,
+                batch,
+                in_features,
+                out_features,
+                0.0f32,
+                0.0f32,
+            );
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (
+                x,
+                weight_bf16,
+                weight_shape,
+                grad_out,
+                grad_x,
+                grad_weight,
+                grad_bias,
+                x_bf16,
+                g_bf16,
+            );
+            Err(anyhow!("CUDA kernels not compiled"))
+        }
+    }
+
+    /// BF16 linear backward using ALREADY-cast BF16 X and persistent BF16 weight shadow (casts grad_out only).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_backward_bf16_precast_xw_into(
+        x_bf16: &memory::CudaBuffer,
+        batch: usize,
+        in_features: usize,
+        weight_bf16: &memory::CudaBuffer,
+        out_features: usize,
+        grad_out: &DeviceTensor,
+        grad_x: &mut DeviceTensor,
+        accumulate_gx: bool,
+        grad_weight: &mut DeviceTensor,
+        grad_bias: Option<&mut DeviceTensor>,
+        g_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            kernels::cuda_f32_to_bf16(grad_out.as_ptr(), g_bf16.as_bf16_mut_ptr(), grad_out.numel())?;
+            return Self::cublas_bf16_backward_raw(
+                x_bf16.as_bf16_ptr(),
+                weight_bf16.as_bf16_ptr(),
+                g_bf16.as_bf16_ptr(),
+                grad_out.as_ptr(),
+                grad_x.as_mut_ptr(),
+                grad_weight.as_mut_ptr(),
+                grad_bias,
+                batch,
+                in_features,
+                out_features,
+                if accumulate_gx { 1.0f32 } else { 0.0f32 },
+                0.0f32,
+            );
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (
+                x_bf16,
+                batch,
+                in_features,
+                weight_bf16,
+                out_features,
+                grad_out,
+                grad_x,
+                accumulate_gx,
+                grad_weight,
+                grad_bias,
+                g_bf16,
+            );
+            Err(anyhow!("CUDA kernels not compiled"))
+        }
+    }
+
+    /// BF16 chunked LM-head backward using persistent BF16 weight shadow (casts X chunk and grad_out chunk only).
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_backward_chunk_bf16_precast_w_into(
+        x: &DeviceTensor,
+        start_row: usize,
+        chunk_rows: usize,
+        weight_bf16: &memory::CudaBuffer,
+        weight_shape: &[usize],
+        chunk_d_logits: &DeviceTensor,
+        d_x: &mut DeviceTensor,
+        d_weight: &mut DeviceTensor,
+        is_first_chunk: bool,
+        x_bf16: &mut memory::CudaBuffer,
+        g_bf16: &mut memory::CudaBuffer,
+    ) -> Result<()> {
+        let in_features = x.shape[1];
+        let out_features = weight_shape[0];
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            let x_ptr = x.as_ptr().add(start_row * in_features);
+            let d_x_ptr = d_x.as_mut_ptr().add(start_row * in_features);
+            kernels::cuda_f32_to_bf16(x_ptr, x_bf16.as_bf16_mut_ptr(), chunk_rows * in_features)?;
+            kernels::cuda_f32_to_bf16(
+                chunk_d_logits.as_ptr(),
+                g_bf16.as_bf16_mut_ptr(),
+                chunk_rows * out_features,
+            )?;
+            return Self::cublas_bf16_backward_raw(
+                x_bf16.as_bf16_ptr(),
+                weight_bf16.as_bf16_ptr(),
+                g_bf16.as_bf16_ptr(),
+                chunk_d_logits.as_ptr(),
+                d_x_ptr,
+                d_weight.as_mut_ptr(),
+                None,
+                chunk_rows,
+                in_features,
+                out_features,
+                0.0f32,
+                if is_first_chunk { 0.0f32 } else { 1.0f32 },
+            );
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (
+                x,
+                start_row,
+                chunk_rows,
+                weight_bf16,
+                weight_shape,
+                chunk_d_logits,
+                d_x,
+                d_weight,
+                is_first_chunk,
+                x_bf16,
+                g_bf16,
+            );
+            Err(anyhow!("CUDA kernels not compiled"))
+        }
+    }
+
     pub fn matmul(&self, other: &DeviceTensor) -> Result<DeviceTensor> {
         if self.shape.len() != 2 || other.shape.len() != 2 {
             return Err(anyhow!("matmul currently requires rank-2 tensors"));
@@ -1787,6 +2522,44 @@ impl DeviceTensor {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn adamw_update_with_bf16(
+        parameter: &DeviceTensor,
+        first_moment: &DeviceTensor,
+        second_moment: &DeviceTensor,
+        gradient: &DeviceTensor,
+        param_bf16: &mut memory::CudaBuffer,
+        lr: f32,
+        beta1: f32,
+        beta2: f32,
+        eps: f32,
+        weight_decay: f32,
+        bias_correction1: f32,
+        bias_correction2: f32,
+    ) -> Result<()> {
+        if parameter.shape != first_moment.shape
+            || parameter.shape != second_moment.shape
+            || parameter.shape != gradient.shape
+        {
+            return Err(anyhow!("AdamW tensors must have matching shapes"));
+        }
+        kernels::cuda_adamw_update_bf16_shadow(
+            parameter.as_mut_ptr(),
+            first_moment.as_mut_ptr(),
+            second_moment.as_mut_ptr(),
+            gradient.as_ptr(),
+            param_bf16.as_bf16_mut_ptr(),
+            parameter.numel(),
+            lr,
+            beta1,
+            beta2,
+            eps,
+            weight_decay,
+            bias_correction1,
+            bias_correction2,
+        )
+    }
+
     pub fn embedding_lookup_device_indices(
         d_indices: &memory::CudaBuffer,
         seq_len: usize,
@@ -1959,7 +2732,7 @@ pub struct AttentionContext {
     d_q: std::sync::Mutex<Option<memory::CudaBuffer>>,
     d_k: std::sync::Mutex<Option<memory::CudaBuffer>>,
     d_v: std::sync::Mutex<Option<memory::CudaBuffer>>,
-    probabilities: std::sync::Arc<std::sync::Mutex<Option<memory::CudaBuffer>>>,
+    lse_and_d: std::sync::Arc<std::sync::Mutex<Option<memory::CudaBuffer>>>,
 }
 
 impl AttentionContext {
@@ -1976,7 +2749,7 @@ impl AttentionContext {
         n_heads: usize,
         seq_len: usize,
         d_head: usize,
-        probabilities: std::sync::Arc<std::sync::Mutex<Option<memory::CudaBuffer>>>,
+        lse_and_d: std::sync::Arc<std::sync::Mutex<Option<memory::CudaBuffer>>>,
     ) -> Result<Self> {
         if d_head == 0 || d_head > 128 {
             return Err(anyhow!("d_head must be in the range 1..=128"));
@@ -2000,7 +2773,7 @@ impl AttentionContext {
             d_q: std::sync::Mutex::new(None),
             d_k: std::sync::Mutex::new(None),
             d_v: std::sync::Mutex::new(None),
-            probabilities,
+            lse_and_d,
         })
     }
 
@@ -2016,11 +2789,12 @@ impl AttentionContext {
         Ok(guard)
     }
 
-    fn ensure_probabilities(&self) -> Result<std::sync::MutexGuard<'_, Option<memory::CudaBuffer>>> {
-        let mut guard = self.probabilities.lock().map_err(|e| anyhow!("{e}"))?;
+    /// O(S) scratch buffer storing `lse` [n_heads, seq_len] and `D` [n_heads, seq_len].
+    fn ensure_lse_and_d(&self) -> Result<std::sync::MutexGuard<'_, Option<memory::CudaBuffer>>> {
+        let mut guard = self.lse_and_d.lock().map_err(|e| anyhow!("{e}"))?;
         if guard.is_none() {
             let allocator = Arc::new(memory::GpuAllocator);
-            let workspace_bytes = self.n_heads * 2 * self.seq_len * self.seq_len * std::mem::size_of::<f32>();
+            let workspace_bytes = 2 * self.n_heads * self.seq_len * std::mem::size_of::<f32>();
             *guard = Some(memory::CudaBuffer::new(workspace_bytes, allocator)?);
         }
         Ok(guard)
@@ -2048,35 +2822,38 @@ impl AttentionContext {
         causal: bool,
         out: &mut DeviceTensor,
     ) -> Result<()> {
+        self.forward_flash_device_into(q, k, v, scale, causal, false, out)
+    }
+
+    /// FlashAttention-2 forward pass saving log-sum-exp (`lse`) in O(S) scratch memory.
+    pub fn forward_flash_device_into(
+        &self,
+        q: &DeviceTensor,
+        k: &DeviceTensor,
+        v: &DeviceTensor,
+        scale: f32,
+        causal: bool,
+        use_bf16: bool,
+        out: &mut DeviceTensor,
+    ) -> Result<()> {
         if out.shape != vec![self.seq_len, self.d_model] {
             return Err(anyhow!("attention output shape mismatch"));
         }
-
-        if self.n_heads == 1 {
-            kernels::cuda_fused_attention(
-                q.as_ptr(),
-                k.as_ptr(),
-                v.as_ptr(),
-                out.as_mut_ptr(),
-                self.seq_len,
-                self.d_head,
-                scale,
-                causal,
-            )?;
-        } else {
-            kernels::cuda_fused_mha_forward(
-                q.as_ptr(),
-                k.as_ptr(),
-                v.as_ptr(),
-                out.as_mut_ptr(),
-                self.n_heads,
-                self.seq_len,
-                self.d_head,
-                scale,
-                causal,
-            )?;
-        }
-        Ok(())
+        let ws_guard = self.ensure_lse_and_d()?;
+        let lse_ptr = ws_guard.as_ref().unwrap().ptr as *mut f32;
+        kernels::cuda_flash_mha_forward(
+            q.as_ptr(),
+            k.as_ptr(),
+            v.as_ptr(),
+            out.as_mut_ptr(),
+            lse_ptr,
+            self.n_heads,
+            self.seq_len,
+            self.d_head,
+            scale,
+            causal,
+            use_bf16,
+        )
     }
 
     /// Single-token autoregressive decoding attention using cached keys and values.
@@ -2255,41 +3032,90 @@ impl AttentionContext {
         {
             return Err(anyhow!("attention backward output shape mismatch"));
         }
-        let prob_guard = self.ensure_probabilities()?;
-        let prob_ptr = prob_guard.as_ref().unwrap().ptr as *mut f32;
-        if self.n_heads == 1 {
-            kernels::cuda_attention_backward(
-                q.as_ptr(),
-                k.as_ptr(),
-                v.as_ptr(),
-                d_out.as_ptr(),
-                d_q.as_mut_ptr(),
-                d_k.as_mut_ptr(),
-                d_v.as_mut_ptr(),
-                prob_ptr,
-                self.seq_len,
-                self.d_head,
-                scale,
-                causal,
-            )?;
-        } else {
-            kernels::cuda_fused_mha_backward(
-                q.as_ptr(),
-                k.as_ptr(),
-                v.as_ptr(),
-                d_out.as_ptr(),
-                d_q.as_mut_ptr(),
-                d_k.as_mut_ptr(),
-                d_v.as_mut_ptr(),
-                prob_ptr,
-                self.n_heads,
-                self.seq_len,
-                self.d_head,
-                scale,
-                causal,
-            )?;
+        let bytes = self.seq_len * self.d_model * std::mem::size_of::<f32>();
+        let out_guard = Self::ensure_buffer(&self.out, bytes)?;
+        let out_ptr = out_guard.as_ref().unwrap().ptr as *mut f32;
+        let ws_guard = self.ensure_lse_and_d()?;
+        let lse_ptr = ws_guard.as_ref().unwrap().ptr as *mut f32;
+        let d_buf_ptr = unsafe { lse_ptr.add(self.n_heads * self.seq_len) };
+
+        kernels::cuda_flash_mha_forward(
+            q.as_ptr(),
+            k.as_ptr(),
+            v.as_ptr(),
+            out_ptr,
+            lse_ptr,
+            self.n_heads,
+            self.seq_len,
+            self.d_head,
+            scale,
+            causal,
+            false,
+        )?;
+        kernels::cuda_flash_mha_backward(
+            q.as_ptr(),
+            k.as_ptr(),
+            v.as_ptr(),
+            out_ptr,
+            d_out.as_ptr(),
+            lse_ptr,
+            d_buf_ptr,
+            d_q.as_mut_ptr(),
+            d_k.as_mut_ptr(),
+            d_v.as_mut_ptr(),
+            self.n_heads,
+            self.seq_len,
+            self.d_head,
+            scale,
+            causal,
+            false,
+        )
+    }
+
+    /// O(S)-memory FlashAttention-2 backward pass reusing `out` and `lse` from `forward_flash_device_into`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn backward_flash_device_into(
+        &self,
+        q: &DeviceTensor,
+        k: &DeviceTensor,
+        v: &DeviceTensor,
+        out: &DeviceTensor,
+        d_out: &DeviceTensor,
+        scale: f32,
+        causal: bool,
+        use_bf16: bool,
+        d_q: &mut DeviceTensor,
+        d_k: &mut DeviceTensor,
+        d_v: &mut DeviceTensor,
+    ) -> Result<()> {
+        if d_q.shape != vec![self.seq_len, self.d_model]
+            || d_k.shape != vec![self.seq_len, self.d_model]
+            || d_v.shape != vec![self.seq_len, self.d_model]
+            || out.shape != vec![self.seq_len, self.d_model]
+        {
+            return Err(anyhow!("attention backward output shape mismatch"));
         }
-        Ok(())
+        let ws_guard = self.ensure_lse_and_d()?;
+        let lse_ptr = ws_guard.as_ref().unwrap().ptr as *const f32;
+        let d_buf_ptr = unsafe { (ws_guard.as_ref().unwrap().ptr as *mut f32).add(self.n_heads * self.seq_len) };
+        kernels::cuda_flash_mha_backward(
+            q.as_ptr(),
+            k.as_ptr(),
+            v.as_ptr(),
+            out.as_ptr(),
+            d_out.as_ptr(),
+            lse_ptr,
+            d_buf_ptr,
+            d_q.as_mut_ptr(),
+            d_k.as_mut_ptr(),
+            d_v.as_mut_ptr(),
+            self.n_heads,
+            self.seq_len,
+            self.d_head,
+            scale,
+            causal,
+            use_bf16,
+        )
     }
 
     pub fn forward(
@@ -2305,20 +3131,25 @@ impl AttentionContext {
         let mut k_buf = Self::ensure_buffer(&self.k, bytes)?;
         let mut v_buf = Self::ensure_buffer(&self.v, bytes)?;
         let out_buf = Self::ensure_buffer(&self.out, bytes)?;
+        let ws_guard = self.ensure_lse_and_d()?;
+        let lse_ptr = ws_guard.as_ref().unwrap().ptr as *mut f32;
 
         q_buf.as_mut().unwrap().upload(q)?;
         k_buf.as_mut().unwrap().upload(k)?;
         v_buf.as_mut().unwrap().upload(v)?;
 
-        kernels::cuda_fused_attention(
+        kernels::cuda_flash_mha_forward(
             q_buf.as_ref().unwrap().ptr as *const f32,
             k_buf.as_ref().unwrap().ptr as *const f32,
             v_buf.as_ref().unwrap().ptr as *const f32,
             out_buf.as_ref().unwrap().ptr as *mut f32,
+            lse_ptr,
+            self.n_heads,
             self.seq_len,
             self.d_head,
             scale,
             causal,
+            false,
         )?;
         let mut out = Vec::new();
         out_buf.as_ref().unwrap().download(&mut out)?;
@@ -2336,26 +3167,32 @@ impl AttentionContext {
         let q_buf = Self::ensure_buffer(&self.q, bytes)?;
         let k_buf = Self::ensure_buffer(&self.k, bytes)?;
         let v_buf = Self::ensure_buffer(&self.v, bytes)?;
+        let out_buf = Self::ensure_buffer(&self.out, bytes)?;
         let d_q_buf = Self::ensure_buffer(&self.d_q, bytes)?;
         let d_k_buf = Self::ensure_buffer(&self.d_k, bytes)?;
         let d_v_buf = Self::ensure_buffer(&self.d_v, bytes)?;
 
         d_out_buf.as_mut().unwrap().upload(d_out)?;
-        let prob_guard = self.ensure_probabilities()?;
-        let prob_ptr = prob_guard.as_ref().unwrap().ptr as *mut f32;
-        kernels::cuda_attention_backward(
+        let ws_guard = self.ensure_lse_and_d()?;
+        let lse_ptr = ws_guard.as_ref().unwrap().ptr as *const f32;
+        let d_buf_ptr = unsafe { (ws_guard.as_ref().unwrap().ptr as *mut f32).add(self.n_heads * self.seq_len) };
+        kernels::cuda_flash_mha_backward(
             q_buf.as_ref().unwrap().ptr as *const f32,
             k_buf.as_ref().unwrap().ptr as *const f32,
             v_buf.as_ref().unwrap().ptr as *const f32,
+            out_buf.as_ref().unwrap().ptr as *const f32,
             d_out_buf.as_ref().unwrap().ptr as *const f32,
+            lse_ptr,
+            d_buf_ptr,
             d_q_buf.as_ref().unwrap().ptr as *mut f32,
             d_k_buf.as_ref().unwrap().ptr as *mut f32,
             d_v_buf.as_ref().unwrap().ptr as *mut f32,
-            prob_ptr,
+            self.n_heads,
             self.seq_len,
             self.d_head,
             scale,
             causal,
+            false,
         )?;
         let mut d_q = Vec::new();
         let mut d_k = Vec::new();
@@ -2442,32 +3279,51 @@ pub fn attention_backward(
     }
     let allocator = Arc::new(memory::GpuAllocator);
     let bytes = expected * std::mem::size_of::<f32>();
-    let workspace_bytes = seq_len * seq_len * std::mem::size_of::<f32>();
+    let o_s_bytes = seq_len * std::mem::size_of::<f32>();
     let q_device = memory::CudaBuffer::new(bytes, allocator.clone())?;
     let k_device = memory::CudaBuffer::new(bytes, allocator.clone())?;
     let v_device = memory::CudaBuffer::new(bytes, allocator.clone())?;
+    let out_device = memory::CudaBuffer::new(bytes, allocator.clone())?;
     let dout_device = memory::CudaBuffer::new(bytes, allocator.clone())?;
     let dq_device = memory::CudaBuffer::new(bytes, allocator.clone())?;
     let dk_device = memory::CudaBuffer::new(bytes, allocator.clone())?;
     let dv_device = memory::CudaBuffer::new(bytes, allocator.clone())?;
-    let probabilities = memory::CudaBuffer::new(workspace_bytes, allocator)?;
+    let lse_device = memory::CudaBuffer::new(o_s_bytes, allocator.clone())?;
+    let d_buf_device = memory::CudaBuffer::new(o_s_bytes, allocator)?;
     q_device.upload(q)?;
     k_device.upload(k)?;
     v_device.upload(v)?;
     dout_device.upload(d_out)?;
-    kernels::cuda_attention_backward(
+    kernels::cuda_flash_mha_forward(
         q_device.ptr as *const f32,
         k_device.ptr as *const f32,
         v_device.ptr as *const f32,
-        dout_device.ptr as *const f32,
-        dq_device.ptr as *mut f32,
-        dk_device.ptr as *mut f32,
-        dv_device.ptr as *mut f32,
-        probabilities.ptr as *mut f32,
+        out_device.ptr as *mut f32,
+        lse_device.ptr as *mut f32,
+        1,
         seq_len,
         d_head,
         scale,
         causal,
+        false,
+    )?;
+    kernels::cuda_flash_mha_backward(
+        q_device.ptr as *const f32,
+        k_device.ptr as *const f32,
+        v_device.ptr as *const f32,
+        out_device.ptr as *const f32,
+        dout_device.ptr as *const f32,
+        lse_device.ptr as *const f32,
+        d_buf_device.ptr as *mut f32,
+        dq_device.ptr as *mut f32,
+        dk_device.ptr as *mut f32,
+        dv_device.ptr as *mut f32,
+        1,
+        seq_len,
+        d_head,
+        scale,
+        causal,
+        false,
     )?;
     let mut dq = Vec::new();
     let mut dk = Vec::new();
@@ -2859,5 +3715,242 @@ mod tests {
             out,
             vec![7.0, 8.0, 9.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0,]
         );
+    }
+
+    fn reference_mha_forward(
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        n_heads: usize,
+        seq_len: usize,
+        d_head: usize,
+        scale: f32,
+        causal: bool,
+    ) -> Vec<f32> {
+        let d_model = n_heads * d_head;
+        let mut out = vec![0.0f32; seq_len * d_model];
+        for h in 0..n_heads {
+            let off = h * d_head;
+            for row in 0..seq_len {
+                let max_k = if causal { row + 1 } else { seq_len };
+                let mut scores = Vec::with_capacity(max_k);
+                for key in 0..max_k {
+                    let s: f32 = (0..d_head)
+                        .map(|d| q[row * d_model + off + d] * k[key * d_model + off + d])
+                        .sum::<f32>()
+                        * scale;
+                    scores.push(s);
+                }
+                let max_s = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let weights: Vec<f32> = scores.iter().map(|s| (s - max_s).exp()).collect();
+                let denom: f32 = weights.iter().sum();
+                for key in 0..max_k {
+                    let w = weights[key] / denom;
+                    for d in 0..d_head {
+                        out[row * d_model + off + d] += w * v[key * d_model + off + d];
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn reference_mha_backward(
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        d_out: &[f32],
+        n_heads: usize,
+        seq_len: usize,
+        d_head: usize,
+        scale: f32,
+        causal: bool,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let d_model = n_heads * d_head;
+        let mut dq = vec![0.0f32; seq_len * d_model];
+        let mut dk = vec![0.0f32; seq_len * d_model];
+        let mut dv = vec![0.0f32; seq_len * d_model];
+        for h in 0..n_heads {
+            let off = h * d_head;
+            for row in 0..seq_len {
+                let max_k = if causal { row + 1 } else { seq_len };
+                let mut probs = Vec::with_capacity(max_k);
+                for key in 0..max_k {
+                    let s: f32 = (0..d_head)
+                        .map(|d| q[row * d_model + off + d] * k[key * d_model + off + d])
+                        .sum::<f32>()
+                        * scale;
+                    probs.push(s);
+                }
+                let max_s = probs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let exps: Vec<f32> = probs.iter().map(|s| (s - max_s).exp()).collect();
+                let denom: f32 = exps.iter().sum();
+                for p in &mut probs {
+                    *p = (*p - max_s).exp() / denom;
+                }
+                let dp: Vec<f32> = (0..max_k)
+                    .map(|key| {
+                        (0..d_head)
+                            .map(|d| d_out[row * d_model + off + d] * v[key * d_model + off + d])
+                            .sum()
+                    })
+                    .collect();
+                let corr: f32 = probs.iter().zip(dp.iter()).map(|(p, g)| p * g).sum();
+                for key in 0..max_k {
+                    let ds = probs[key] * (dp[key] - corr);
+                    for d in 0..d_head {
+                        dq[row * d_model + off + d] += scale * ds * k[key * d_model + off + d];
+                        dk[key * d_model + off + d] += scale * ds * q[row * d_model + off + d];
+                        dv[key * d_model + off + d] += probs[key] * d_out[row * d_model + off + d];
+                    }
+                }
+            }
+        }
+        (dq, dk, dv)
+    }
+
+    #[test]
+    fn flash_attention_mha_d64_tf32_and_bf16_match_cpu_reference() {
+        let n_heads = 3usize;
+        let d_head = 64usize;
+        let d_model = n_heads * d_head;
+        let scale = (d_head as f32).sqrt().recip();
+
+        for &seq_len in &[17usize, 64usize, 129usize] {
+            for &causal in &[true, false] {
+                let q_host: Vec<f32> = (0..seq_len * d_model)
+                    .map(|i| (((i * 7 + 3) % 41) as f32 - 20.0) * 0.05)
+                    .collect();
+                let k_host: Vec<f32> = (0..seq_len * d_model)
+                    .map(|i| (((i * 11 + 5) % 37) as f32 - 18.0) * 0.05)
+                    .collect();
+                let v_host: Vec<f32> = (0..seq_len * d_model)
+                    .map(|i| (((i * 13 + 1) % 29) as f32 - 14.0) * 0.05)
+                    .collect();
+                let dout_host: Vec<f32> = (0..seq_len * d_model)
+                    .map(|i| (((i * 17 + 9) % 31) as f32 - 15.0) * 0.05)
+                    .collect();
+
+                let ref_out = reference_mha_forward(
+                    &q_host, &k_host, &v_host, n_heads, seq_len, d_head, scale, causal,
+                );
+                let (ref_dq, ref_dk, ref_dv) = reference_mha_backward(
+                    &q_host, &k_host, &v_host, &dout_host, n_heads, seq_len, d_head, scale, causal,
+                );
+
+                let q_dev = DeviceTensor::from_host(&q_host, vec![seq_len, d_model]).unwrap();
+                let k_dev = DeviceTensor::from_host(&k_host, vec![seq_len, d_model]).unwrap();
+                let v_dev = DeviceTensor::from_host(&v_host, vec![seq_len, d_model]).unwrap();
+                let dout_dev = DeviceTensor::from_host(&dout_host, vec![seq_len, d_model]).unwrap();
+                let ctx = AttentionContext::new(n_heads, seq_len, d_head).unwrap();
+
+                for (use_bf16, tol) in [(false, 1.5e-3f32), (true, 2e-2f32)] {
+                    let mut out_dev = DeviceTensor::zeros(vec![seq_len, d_model]).unwrap();
+                    let mut dq_dev = DeviceTensor::zeros(vec![seq_len, d_model]).unwrap();
+                    let mut dk_dev = DeviceTensor::zeros(vec![seq_len, d_model]).unwrap();
+                    let mut dv_dev = DeviceTensor::zeros(vec![seq_len, d_model]).unwrap();
+
+                    ctx.forward_flash_device_into(
+                        &q_dev, &k_dev, &v_dev, scale, causal, use_bf16, &mut out_dev,
+                    )
+                    .unwrap();
+                    ctx.backward_flash_device_into(
+                        &q_dev, &k_dev, &v_dev, &out_dev, &dout_dev, scale, causal, use_bf16,
+                        &mut dq_dev, &mut dk_dev, &mut dv_dev,
+                    )
+                    .unwrap();
+                    cuda_sync().unwrap();
+
+                    let out_act = out_dev.download().unwrap();
+                    let dq_act = dq_dev.download().unwrap();
+                    let dk_act = dk_dev.download().unwrap();
+                    let dv_act = dv_dev.download().unwrap();
+
+                    for (i, (&a, &e)) in out_act.iter().zip(ref_out.iter()).enumerate() {
+                        assert!(
+                            (a - e).abs() <= tol,
+                            "fwd mismatch S={seq_len} causal={causal} bf16={use_bf16} idx={i}: actual={a}, expected={e}"
+                        );
+                    }
+                    for (name, act, exp) in [
+                        ("dQ", &dq_act, &ref_dq),
+                        ("dK", &dk_act, &ref_dk),
+                        ("dV", &dv_act, &ref_dv),
+                    ] {
+                        for (i, (&a, &e)) in act.iter().zip(exp.iter()).enumerate() {
+                            assert!(
+                                (a - e).abs() <= tol,
+                                "{name} mismatch S={seq_len} causal={causal} bf16={use_bf16} idx={i}: actual={a}, expected={e}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flash_attention_mha_general_d32_matches_cpu_reference() {
+        let n_heads = 2usize;
+        let d_head = 32usize;
+        let seq_len = 37usize;
+        let d_model = n_heads * d_head;
+        let scale = (d_head as f32).sqrt().recip();
+
+        let q_host: Vec<f32> = (0..seq_len * d_model)
+            .map(|i| (((i * 7 + 3) % 41) as f32 - 20.0) * 0.05)
+            .collect();
+        let k_host: Vec<f32> = (0..seq_len * d_model)
+            .map(|i| (((i * 11 + 5) % 37) as f32 - 18.0) * 0.05)
+            .collect();
+        let v_host: Vec<f32> = (0..seq_len * d_model)
+            .map(|i| (((i * 13 + 1) % 29) as f32 - 14.0) * 0.05)
+            .collect();
+        let dout_host: Vec<f32> = (0..seq_len * d_model)
+            .map(|i| (((i * 17 + 9) % 31) as f32 - 15.0) * 0.05)
+            .collect();
+
+        let ref_out = reference_mha_forward(
+            &q_host, &k_host, &v_host, n_heads, seq_len, d_head, scale, true,
+        );
+        let (ref_dq, ref_dk, ref_dv) = reference_mha_backward(
+            &q_host, &k_host, &v_host, &dout_host, n_heads, seq_len, d_head, scale, true,
+        );
+
+        let q_dev = DeviceTensor::from_host(&q_host, vec![seq_len, d_model]).unwrap();
+        let k_dev = DeviceTensor::from_host(&k_host, vec![seq_len, d_model]).unwrap();
+        let v_dev = DeviceTensor::from_host(&v_host, vec![seq_len, d_model]).unwrap();
+        let dout_dev = DeviceTensor::from_host(&dout_host, vec![seq_len, d_model]).unwrap();
+        let ctx = AttentionContext::new(n_heads, seq_len, d_head).unwrap();
+
+        let mut out_dev = DeviceTensor::zeros(vec![seq_len, d_model]).unwrap();
+        let mut dq_dev = DeviceTensor::zeros(vec![seq_len, d_model]).unwrap();
+        let mut dk_dev = DeviceTensor::zeros(vec![seq_len, d_model]).unwrap();
+        let mut dv_dev = DeviceTensor::zeros(vec![seq_len, d_model]).unwrap();
+
+        ctx.forward_flash_device_into(
+            &q_dev, &k_dev, &v_dev, scale, true, false, &mut out_dev,
+        )
+        .unwrap();
+        ctx.backward_flash_device_into(
+            &q_dev, &k_dev, &v_dev, &out_dev, &dout_dev, scale, true, false,
+            &mut dq_dev, &mut dk_dev, &mut dv_dev,
+        )
+        .unwrap();
+        cuda_sync().unwrap();
+
+        for (name, act, exp) in [
+            ("out", &out_dev.download().unwrap(), &ref_out),
+            ("dQ", &dq_dev.download().unwrap(), &ref_dq),
+            ("dK", &dk_dev.download().unwrap(), &ref_dk),
+            ("dV", &dv_dev.download().unwrap(), &ref_dv),
+        ] {
+            for (i, (&a, &e)) in act.iter().zip(exp.iter()).enumerate() {
+                assert!(
+                    (a - e).abs() <= 5e-4,
+                    "{name} mismatch idx={i}: actual={a}, expected={e}"
+                );
+            }
+        }
     }
 }

@@ -174,7 +174,93 @@ pub struct TcpTransport {
     _listener: Option<TcpListener>,
 }
 
+/// Maximum permissible payload size (256 MiB) for a single TCP frame header.
+pub const MAX_TCP_FRAME_BYTES: usize = 256 * 1024 * 1024;
+
+/// Compute a 32-byte authentication digest from a shared cluster token and salt.
+fn compute_auth_digest(token: &str, salt: u64) -> [u8; 32] {
+    let mut h = [
+        0x6a09e667u32, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let salt_bytes = salt.to_le_bytes();
+    for (i, &b) in token.as_bytes().iter().chain(salt_bytes.iter()).enumerate() {
+        let idx = i & 7;
+        let k = (i as u32).wrapping_mul(0x9e37_79b9).wrapping_add(0x85eb_ca6b);
+        h[idx] = h[idx].wrapping_add((b as u32) ^ k).rotate_left(13);
+        h[(idx + 1) & 7] ^= h[idx].wrapping_mul(0xc2b2_ae35);
+    }
+    // Final diffusion rounds
+    for r in 0..8usize {
+        h[r] = h[r].wrapping_add(h[(r + 3) & 7]).rotate_left(11);
+        h[(r + 5) & 7] ^= h[r].wrapping_mul(0x27d4_eb2d);
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    out
+}
+
+/// Constant-time 32-byte digest comparison.
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn send_handshake(stream: &mut TcpStream, my_rank: usize, auth_token: Option<&str>) -> Result<()> {
+    stream.write_all(&(my_rank as u32).to_le_bytes())?;
+    if let Some(tok) = auth_token {
+        let digest = compute_auth_digest(tok, my_rank as u64);
+        stream.write_all(&[1u8])?;
+        stream.write_all(&digest)?;
+    } else {
+        stream.write_all(&[0u8])?;
+    }
+    stream.flush()?;
+    Ok(())
+}
+
+fn recv_handshake(
+    stream: &mut TcpStream,
+    expected_token: Option<&str>,
+) -> Result<usize> {
+    let mut rank_bytes = [0u8; 4];
+    stream.read_exact(&mut rank_bytes)?;
+    let peer_rank = u32::from_le_bytes(rank_bytes) as usize;
+
+    let mut auth_flag = [0u8; 1];
+    stream.read_exact(&mut auth_flag)?;
+    match (expected_token, auth_flag[0]) {
+        (Some(tok), 1u8) => {
+            let mut peer_digest = [0u8; 32];
+            stream.read_exact(&mut peer_digest)?;
+            let expected = compute_auth_digest(tok, peer_rank as u64);
+            if !ct_eq_32(&peer_digest, &expected) {
+                bail!("TCP cluster authentication failed for peer rank {peer_rank}");
+            }
+        }
+        (Some(_), _) => {
+            bail!("TCP cluster authentication required but peer rank {peer_rank} sent no token");
+        }
+        (None, 1u8) => {
+            let mut discard = [0u8; 32];
+            stream.read_exact(&mut discard)?;
+            bail!("TCP peer rank {peer_rank} requires authentication token, but none configured");
+        }
+        (None, 0u8) => {}
+        (None, other) => {
+            bail!("invalid TCP handshake auth flag {other} from peer rank {peer_rank}");
+        }
+    }
+    Ok(peer_rank)
+}
+
 impl TcpTransport {
+    /// Creates a `TcpTransport` using optional `DARKFOREST_CLUSTER_TOKEN` environment variable.
     pub fn new(
         rank: usize,
         world_size: usize,
@@ -182,6 +268,25 @@ impl TcpTransport {
         bind_port: u16,
         peers: &HashMap<usize, (String, u16)>,
     ) -> Result<Self> {
+        let env_token = std::env::var("DARKFOREST_CLUSTER_TOKEN").ok();
+        let tok_ref = env_token
+            .as_deref()
+            .filter(|s| !s.is_empty());
+        Self::new_with_token(rank, world_size, bind_addr, bind_port, peers, tok_ref)
+    }
+
+    /// Creates a `TcpTransport` with explicit optional shared-secret token authentication.
+    pub fn new_with_token(
+        rank: usize,
+        world_size: usize,
+        bind_addr: &str,
+        bind_port: u16,
+        peers: &HashMap<usize, (String, u16)>,
+        auth_token: Option<&str>,
+    ) -> Result<Self> {
+        if rank >= world_size {
+            bail!("invalid rank {rank} for world_size {world_size}");
+        }
         let listener = TcpListener::bind(format!("{}:{}", bind_addr, bind_port))?;
         listener.set_nonblocking(false)?;
 
@@ -192,9 +297,11 @@ impl TcpTransport {
             if peer_rank < rank {
                 let mut stream = TcpStream::connect(format!("{}:{}", peer_ip, peer_port))?;
                 stream.set_nodelay(true)?;
-                // Send our connecting rank as a 4-byte little-endian handshake
-                stream.write_all(&(rank as u32).to_le_bytes())?;
-                stream.flush()?;
+                send_handshake(&mut stream, rank, auth_token)?;
+                let ack_rank = recv_handshake(&mut stream, auth_token)?;
+                if ack_rank != peer_rank {
+                    bail!("TCP handshake rank mismatch: expected {peer_rank}, got {ack_rank}");
+                }
                 connections.insert(peer_rank, stream);
             }
         }
@@ -203,10 +310,11 @@ impl TcpTransport {
         for _ in (rank + 1)..world_size {
             let (mut stream, _) = listener.accept()?;
             stream.set_nodelay(true)?;
-            // Read peer rank from handshake header
-            let mut rank_bytes = [0u8; 4];
-            stream.read_exact(&mut rank_bytes)?;
-            let peer_rank = u32::from_le_bytes(rank_bytes) as usize;
+            let peer_rank = recv_handshake(&mut stream, auth_token)?;
+            if peer_rank >= world_size || peer_rank == rank || connections.contains_key(&peer_rank) {
+                bail!("invalid or duplicate peer rank {peer_rank} in TCP handshake (self={rank}, world_size={world_size})");
+            }
+            send_handshake(&mut stream, rank, auth_token)?;
             connections.insert(peer_rank, stream);
         }
 
@@ -235,7 +343,16 @@ impl Transport for TcpTransport {
             .ok_or_else(|| anyhow::anyhow!("No TCP connection to rank {}", dest_rank))?;
 
         // Send byte length followed by raw byte payload
-        let byte_len = (data.len() * std::mem::size_of::<f32>()) as u32;
+        let byte_len_usize = data
+            .len()
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| anyhow::anyhow!("TCP frame size overflow"))?;
+        if byte_len_usize > MAX_TCP_FRAME_BYTES {
+            bail!(
+                "TCP frame size {byte_len_usize} exceeds MAX_TCP_FRAME_BYTES ({MAX_TCP_FRAME_BYTES})"
+            );
+        }
+        let byte_len = byte_len_usize as u32;
         stream.write_all(&byte_len.to_le_bytes())?;
 
         let byte_slice = unsafe {
@@ -255,8 +372,15 @@ impl Transport for TcpTransport {
         let mut len_bytes = [0u8; 4];
         stream.read_exact(&mut len_bytes)?;
         let byte_len = u32::from_le_bytes(len_bytes) as usize;
+        if byte_len > MAX_TCP_FRAME_BYTES {
+            bail!(
+                "TCP frame header {byte_len} bytes exceeds MAX_TCP_FRAME_BYTES ({MAX_TCP_FRAME_BYTES}); aborting read"
+            );
+        }
 
-        let expected_bytes = expected_len * std::mem::size_of::<f32>();
+        let expected_bytes = expected_len
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| anyhow::anyhow!("expected TCP frame size overflow"))?;
         if byte_len != expected_bytes {
             // Drain socket buffer to prevent persistent framing corruption
             let mut discard = vec![0u8; byte_len.min(65536)];
@@ -308,6 +432,81 @@ impl Transport for TcpTransport {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    fn pick_free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    #[test]
+    fn tcp_transport_token_auth_accepts_match_and_rejects_mismatch() {
+        let p0 = pick_free_port();
+        let p1 = pick_free_port();
+        let mut peers = HashMap::new();
+        peers.insert(0usize, ("127.0.0.1".to_string(), p0));
+        peers.insert(1usize, ("127.0.0.1".to_string(), p1));
+
+        let peers_bg = peers.clone();
+        let t0 = thread::spawn(move || {
+            TcpTransport::new_with_token(0, 2, "127.0.0.1", p0, &peers_bg, Some("secret-token"))
+        });
+        thread::sleep(Duration::from_millis(25));
+        let t1 =
+            TcpTransport::new_with_token(1, 2, "127.0.0.1", p1, &peers, Some("secret-token"))
+                .expect("matching token should connect");
+        let t0 = t0.join().unwrap().expect("rank 0 should accept matching token");
+
+        t1.send_to(0, &[1.5, -2.5]).unwrap();
+        let got = t0.recv_from(1, 2).unwrap();
+        assert_eq!(got, vec![1.5, -2.5]);
+
+        // Mismatched token must fail cleanly
+        let p0_bad = pick_free_port();
+        let p1_bad = pick_free_port();
+        let mut peers_bad = HashMap::new();
+        peers_bad.insert(0usize, ("127.0.0.1".to_string(), p0_bad));
+        peers_bad.insert(1usize, ("127.0.0.1".to_string(), p1_bad));
+        let pb_bg = peers_bad.clone();
+        let bad0 = thread::spawn(move || {
+            TcpTransport::new_with_token(0, 2, "127.0.0.1", p0_bad, &pb_bg, Some("good-token"))
+        });
+        thread::sleep(Duration::from_millis(25));
+        let bad1 =
+            TcpTransport::new_with_token(1, 2, "127.0.0.1", p1_bad, &peers_bad, Some("wrong-token"));
+        assert!(bad1.is_err());
+        assert!(bad0.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn tcp_transport_rejects_oversized_frame_header() {
+        let p0 = pick_free_port();
+        let listener = TcpListener::bind(("127.0.0.1", p0)).unwrap();
+        let srv = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = recv_handshake(&mut s, None).unwrap();
+            send_handshake(&mut s, 0, None).unwrap();
+            // Send 0xFFFFFFFF oversized frame header (DoS simulation)
+            s.write_all(&u32::MAX.to_le_bytes()).unwrap();
+            s.flush().unwrap();
+        });
+        thread::sleep(Duration::from_millis(20));
+        let mut peers = HashMap::new();
+        peers.insert(0usize, ("127.0.0.1".to_string(), p0));
+        let t1 = TcpTransport::new_with_token(1, 2, "127.0.0.1", pick_free_port(), &peers, None)
+            .unwrap();
+        let err = t1.recv_from(0, 4).unwrap_err().to_string();
+        assert!(err.contains("MAX_TCP_FRAME_BYTES"), "unexpected err: {err}");
+        srv.join().unwrap();
     }
 }
 

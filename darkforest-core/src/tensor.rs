@@ -247,6 +247,7 @@ pub struct Storage {
     device: Device,
     version: AtomicUsize,
     is_device: bool,
+    lock: std::sync::RwLock<()>,
     #[cfg(feature = "cuda")]
     cuda_buffer: Option<darkforest_cuda::memory::CudaBuffer>,
 }
@@ -291,6 +292,7 @@ impl Storage {
             device: Device::Cpu,
             version: AtomicUsize::new(0),
             is_device: false,
+            lock: std::sync::RwLock::new(()),
             #[cfg(feature = "cuda")]
             cuda_buffer: None,
         })
@@ -322,6 +324,7 @@ impl Storage {
                     device: device.clone(),
                     version: AtomicUsize::new(0),
                     is_device: true,
+                    lock: std::sync::RwLock::new(()),
                     cuda_buffer: Some(buf),
                 }))
             }
@@ -366,6 +369,34 @@ impl Storage {
     }
 
     #[inline]
+    pub fn read_val_sync<T: Copy>(&self, elem_offset: usize) -> T {
+        let _guard = self.lock.read().expect("Storage RwLock poisoned");
+        unsafe { self.read_val::<T>(elem_offset) }
+    }
+
+    #[inline]
+    pub fn write_val_sync<T: Copy>(&self, elem_offset: usize, val: T) {
+        let _guard = self.lock.write().expect("Storage RwLock poisoned");
+        unsafe { self.write_val::<T>(elem_offset, val) }
+    }
+
+    #[inline]
+    pub fn with_read_slice<T, R>(&self, elem_offset: usize, count: usize, f: impl FnOnce(&[T]) -> R) -> R {
+        let _guard = self.lock.read().expect("Storage RwLock poisoned");
+        let slice = unsafe { self.as_slice::<T>(elem_offset, count) };
+        f(slice)
+    }
+
+    #[inline]
+    pub fn with_write_slice<T, R>(&self, elem_offset: usize, count: usize, f: impl FnOnce(&mut [T]) -> R) -> R {
+        let _guard = self.lock.write().expect("Storage RwLock poisoned");
+        let slice = unsafe { self.as_mut_slice::<T>(elem_offset, count) };
+        f(slice)
+    }
+
+    /// # Safety
+    /// Caller must hold `self.lock.read()` (or ensure exclusive access) and ensure `T` matches buffer alignment/type.
+    #[inline]
     pub unsafe fn as_slice<T>(&self, elem_offset: usize, count: usize) -> &[T] {
         let t_size = std::mem::size_of::<T>();
         let byte_offset = elem_offset.checked_mul(t_size).expect("elem_offset overflow");
@@ -376,6 +407,8 @@ impl Storage {
         std::slice::from_raw_parts(p, count)
     }
 
+    /// # Safety
+    /// Caller must hold `self.lock.write()` (or ensure exclusive access) and ensure `T` matches buffer alignment/type.
     #[inline]
     pub unsafe fn as_mut_slice<T>(&self, elem_offset: usize, count: usize) -> &mut [T] {
         let t_size = std::mem::size_of::<T>();
@@ -387,6 +420,8 @@ impl Storage {
         std::slice::from_raw_parts_mut(p, count)
     }
 
+    /// # Safety
+    /// Caller must hold `self.lock.read()` (or ensure exclusive access) and ensure `T` matches buffer alignment/type.
     #[inline]
     pub unsafe fn read_val<T: Copy>(&self, elem_offset: usize) -> T {
         let t_size = std::mem::size_of::<T>();
@@ -396,6 +431,8 @@ impl Storage {
         std::ptr::read((self.ptr as *const u8).add(byte_offset) as *const T)
     }
 
+    /// # Safety
+    /// Caller must hold `self.lock.write()` (or ensure exclusive access) and ensure `T` matches buffer alignment/type.
     #[inline]
     pub unsafe fn write_val<T: Copy>(&self, elem_offset: usize, val: T) {
         let t_size = std::mem::size_of::<T>();
@@ -644,6 +681,7 @@ impl Tensor {
             device: Device::Cuda(0),
             version: AtomicUsize::new(0),
             is_device: true,
+            lock: std::sync::RwLock::new(()),
             cuda_buffer: None,
         });
         Tensor {
@@ -1047,7 +1085,7 @@ impl Tensor {
             requires_grad: self.requires_grad,
             autograd_meta: None,
             grad: None,
-            legacy_storage: None,
+            legacy_storage: self.legacy_storage.clone(),
         };
 
         if crate::autograd::is_grad_enabled() && self.requires_grad {
@@ -1155,7 +1193,7 @@ impl Tensor {
             requires_grad: self.requires_grad,
             autograd_meta: None,
             grad: None,
-            legacy_storage: None,
+            legacy_storage: self.legacy_storage.clone(),
         };
 
         if crate::autograd::is_grad_enabled() && self.requires_grad {
@@ -1191,7 +1229,7 @@ impl Tensor {
                     requires_grad: self.requires_grad,
                     autograd_meta: None,
                     grad: None,
-                    legacy_storage: None,
+                    legacy_storage: self.legacy_storage.clone(),
                 };
                 if crate::autograd::is_grad_enabled() && self.requires_grad {
                     if let Some(e) = self.gradient_edge() {
@@ -1225,7 +1263,7 @@ impl Tensor {
                         requires_grad: self.requires_grad,
                         autograd_meta: None,
                         grad: None,
-                        legacy_storage: None,
+                        legacy_storage: self.legacy_storage.clone(),
                     };
                     if crate::autograd::is_grad_enabled() && self.requires_grad {
                         if let Some(e) = self.gradient_edge() {
@@ -1438,7 +1476,7 @@ impl Tensor {
                 requires_grad: self.requires_grad,
                 autograd_meta: None,
                 grad: None,
-                legacy_storage: None,
+                legacy_storage: self.legacy_storage.clone(),
             };
 
             if crate::autograd::is_grad_enabled() && self.requires_grad {
@@ -1512,9 +1550,7 @@ impl Tensor {
         }
         let coords = unravel_index(flat_idx, &self.shape);
         let elem_offset = self.calculate_element_offset(&coords);
-        unsafe {
-            self.storage.read_val::<f32>(elem_offset)
-        }
+        self.storage.read_val_sync::<f32>(elem_offset)
     }
 
     pub fn set(&self, flat_idx: usize, val: f32) {
@@ -1539,9 +1575,7 @@ impl Tensor {
 
         let coords = unravel_index(flat_idx, &self.shape);
         let elem_offset = self.calculate_element_offset(&coords);
-        unsafe {
-            self.storage.write_val::<f32>(elem_offset, val);
-        }
+        self.storage.write_val_sync::<f32>(elem_offset, val);
         self.bump_version();
     }
 
@@ -1549,30 +1583,42 @@ impl Tensor {
         if self.is_cuda() {
             #[cfg(feature = "cuda")]
             {
-                if let Some(ref buf) = self.storage.cuda_buffer {
-                    let mut host = vec![0.0f32; self.numel()];
+                let total = self.storage.nbytes / std::mem::size_of::<f32>();
+                let raw_opt = if let Some(ref buf) = self.storage.cuda_buffer {
+                    let mut host = vec![0.0f32; total];
                     let _ = buf.download(&mut host);
-                    return host;
+                    Some(host)
+                } else {
+                    self.legacy_storage
+                        .as_ref()
+                        .map(|legacy| legacy.read().expect("Poisoned lock").to_vec())
+                };
+                if let Some(raw) = raw_opt {
+                    let n = self.numel();
+                    if self.is_contiguous() && self.storage_offset == 0 && raw.len() == n {
+                        return raw;
+                    }
+                    let mut out = Vec::with_capacity(n);
+                    for flat_i in 0..n {
+                        let coords = unravel_index(flat_i, &self.shape);
+                        let elem_offset = self.calculate_element_offset(&coords);
+                        out.push(raw[elem_offset]);
+                    }
+                    return out;
                 }
             }
         }
 
         let n = self.numel();
         if self.is_contiguous() {
-            unsafe {
-                let slice = self.storage.as_slice::<f32>(self.storage_offset, n);
-                return slice.to_vec();
-            }
+            return self.storage.with_read_slice::<f32, _>(self.storage_offset, n, |s| s.to_vec());
         }
 
         let mut out = Vec::with_capacity(n);
         for flat_i in 0..n {
             let coords = unravel_index(flat_i, &self.shape);
             let elem_offset = self.calculate_element_offset(&coords);
-            unsafe {
-                let slice = self.storage.as_slice::<f32>(elem_offset, 1);
-                out.push(slice[0]);
-            }
+            out.push(self.storage.read_val_sync::<f32>(elem_offset));
         }
         out
     }
@@ -1591,10 +1637,9 @@ impl Tensor {
         for flat_i in 0..n {
             let coords = unravel_index(flat_i, &self.shape);
             let elem_offset = self.calculate_element_offset(&coords);
-            unsafe {
-                let slice = self.storage.as_mut_slice::<f32>(elem_offset, 1);
-                slice[0] += scalar;
-            }
+            self.storage.with_write_slice::<f32, _>(elem_offset, 1, |s| {
+                s[0] += scalar;
+            });
         }
         self.bump_version();
         Ok(())
@@ -1666,10 +1711,7 @@ impl Tensor {
         for flat_i in 0..n {
             let coords = unravel_index(flat_i, &self.shape);
             let elem_offset = self.calculate_element_offset(&coords);
-            unsafe {
-                let slice = self.storage.as_slice::<i64>(elem_offset, 1);
-                out.push(slice[0]);
-            }
+            out.push(self.storage.read_val_sync::<i64>(elem_offset));
         }
         Ok(out)
     }
@@ -1688,55 +1730,37 @@ impl Tensor {
                     let v = val_f32 as i64;
                     let coords = unravel_index(i, &out.shape);
                     let elem_offset = out.calculate_element_offset(&coords);
-                    unsafe {
-                        let slice = out.storage.as_mut_slice::<i64>(elem_offset, 1);
-                        slice[0] = v;
-                    }
+                    out.storage.write_val_sync::<i64>(elem_offset, v);
                 }
                 DType::I32 => {
                     let v = val_f32 as i32;
                     let coords = unravel_index(i, &out.shape);
                     let elem_offset = out.calculate_element_offset(&coords);
-                    unsafe {
-                        let slice = out.storage.as_mut_slice::<i32>(elem_offset, 1);
-                        slice[0] = v;
-                    }
+                    out.storage.write_val_sync::<i32>(elem_offset, v);
                 }
                 DType::Bool => {
                     let v = val_f32 != 0.0;
                     let coords = unravel_index(i, &out.shape);
                     let elem_offset = out.calculate_element_offset(&coords);
-                    unsafe {
-                        let slice = out.storage.as_mut_slice::<bool>(elem_offset, 1);
-                        slice[0] = v;
-                    }
+                    out.storage.write_val_sync::<bool>(elem_offset, v);
                 }
                 DType::F16 => {
                     let v = half::f16::from_f32(val_f32);
                     let coords = unravel_index(i, &out.shape);
                     let elem_offset = out.calculate_element_offset(&coords);
-                    unsafe {
-                        let slice = out.storage.as_mut_slice::<half::f16>(elem_offset, 1);
-                        slice[0] = v;
-                    }
+                    out.storage.write_val_sync::<half::f16>(elem_offset, v);
                 }
                 DType::BF16 => {
                     let v = half::bf16::from_f32(val_f32);
                     let coords = unravel_index(i, &out.shape);
                     let elem_offset = out.calculate_element_offset(&coords);
-                    unsafe {
-                        let slice = out.storage.as_mut_slice::<half::bf16>(elem_offset, 1);
-                        slice[0] = v;
-                    }
+                    out.storage.write_val_sync::<half::bf16>(elem_offset, v);
                 }
                 DType::U8 => {
                     let v = val_f32 as u8;
                     let coords = unravel_index(i, &out.shape);
                     let elem_offset = out.calculate_element_offset(&coords);
-                    unsafe {
-                        let slice = out.storage.as_mut_slice::<u8>(elem_offset, 1);
-                        slice[0] = v;
-                    }
+                    out.storage.write_val_sync::<u8>(elem_offset, v);
                 }
             }
         }
@@ -1782,6 +1806,105 @@ impl Tensor {
 
     pub fn add_storage_inplace(&self, delta: &Tensor) {
         let n = self.numel().min(delta.numel());
+        if n == 0 {
+            return;
+        }
+        #[cfg(feature = "cuda")]
+        if self.is_cuda() {
+            let delta_contig = delta.is_cuda() && delta.is_contiguous() && delta.storage_offset == 0;
+            let mut uploaded_delta: Option<darkforest_cuda::DeviceTensor> = None;
+
+            if let Some(ref self_leg) = self.legacy_storage {
+                let mut self_guard = self_leg.write().expect("Poisoned lock");
+                let dst_ptr = self_guard.device_tensor_mut().as_mut_ptr();
+                let same_legacy = delta
+                    .legacy_storage
+                    .as_ref()
+                    .map_or(false, |d_leg| Arc::ptr_eq(self_leg, d_leg));
+                if same_legacy && delta_contig {
+                    darkforest_cuda::kernels::cuda_add_inplace(dst_ptr, dst_ptr as *const f32, n)
+                        .expect("CUDA add_inplace failed");
+                } else if delta_contig {
+                    if let Some(ref d_leg) = delta.legacy_storage {
+                        let d_guard = d_leg.read().expect("Poisoned lock");
+                        darkforest_cuda::kernels::cuda_add_inplace(
+                            dst_ptr,
+                            d_guard.device_tensor().as_ptr(),
+                            n,
+                        )
+                        .expect("CUDA add_inplace failed");
+                    } else if let Some(ref d_buf) = delta.storage.cuda_buffer {
+                        darkforest_cuda::kernels::cuda_add_inplace(
+                            dst_ptr,
+                            d_buf.as_ptr() as *const f32,
+                            n,
+                        )
+                        .expect("CUDA add_inplace failed");
+                    } else {
+                        let host = delta.to_vec();
+                        let dev = darkforest_cuda::DeviceTensor::from_host(
+                            &host[..n],
+                            vec![n],
+                        )
+                        .expect("CUDA delta upload failed");
+                        darkforest_cuda::kernels::cuda_add_inplace(dst_ptr, dev.as_ptr(), n)
+                            .expect("CUDA add_inplace failed");
+                        uploaded_delta = Some(dev);
+                    }
+                } else {
+                    let host = delta.to_vec();
+                    let dev = darkforest_cuda::DeviceTensor::from_host(&host[..n], vec![n])
+                        .expect("CUDA delta upload failed");
+                    darkforest_cuda::kernels::cuda_add_inplace(dst_ptr, dev.as_ptr(), n)
+                        .expect("CUDA add_inplace failed");
+                    uploaded_delta = Some(dev);
+                }
+            }
+
+            if let Some(ref self_buf) = self.storage.cuda_buffer {
+                let dst_ptr = self_buf.as_ptr() as *mut f32;
+                if delta_contig {
+                    if let Some(ref d_buf) = delta.storage.cuda_buffer {
+                        darkforest_cuda::kernels::cuda_add_inplace(
+                            dst_ptr,
+                            d_buf.as_ptr() as *const f32,
+                            n,
+                        )
+                        .expect("CUDA add_inplace failed");
+                    } else if let Some(ref d_leg) = delta.legacy_storage {
+                        let d_guard = d_leg.read().expect("Poisoned lock");
+                        darkforest_cuda::kernels::cuda_add_inplace(
+                            dst_ptr,
+                            d_guard.device_tensor().as_ptr(),
+                            n,
+                        )
+                        .expect("CUDA add_inplace failed");
+                    } else if let Some(ref dev) = uploaded_delta {
+                        darkforest_cuda::kernels::cuda_add_inplace(dst_ptr, dev.as_ptr(), n)
+                            .expect("CUDA add_inplace failed");
+                    } else {
+                        let host = delta.to_vec();
+                        let dev = darkforest_cuda::DeviceTensor::from_host(&host[..n], vec![n])
+                            .expect("CUDA delta upload failed");
+                        darkforest_cuda::kernels::cuda_add_inplace(dst_ptr, dev.as_ptr(), n)
+                            .expect("CUDA add_inplace failed");
+                    }
+                } else if let Some(ref dev) = uploaded_delta {
+                    darkforest_cuda::kernels::cuda_add_inplace(dst_ptr, dev.as_ptr(), n)
+                        .expect("CUDA add_inplace failed");
+                } else {
+                    let host = delta.to_vec();
+                    let dev = darkforest_cuda::DeviceTensor::from_host(&host[..n], vec![n])
+                        .expect("CUDA delta upload failed");
+                    darkforest_cuda::kernels::cuda_add_inplace(dst_ptr, dev.as_ptr(), n)
+                        .expect("CUDA add_inplace failed");
+                }
+            }
+
+            self.bump_version();
+            return;
+        }
+
         let delta_vec = delta.to_vec();
         for i in 0..n {
             let cur = self.get(i);
@@ -2108,5 +2231,26 @@ mod tests {
         t.add_inplace_(5.0).unwrap();
         assert_eq!(t.version(), saved_v + 1);
         assert!(t.check_version(saved_v).is_err());
+    }
+
+    #[test]
+    fn test_storage_concurrent_read_write_soundness() {
+        let t = Tensor::from_vec(vec![0.0f32; 16], vec![16]).unwrap();
+        let handles: Vec<_> = (0..4)
+            .map(|tid| {
+                let tc = t.clone();
+                std::thread::spawn(move || {
+                    for iter in 0..200 {
+                        tc.set((tid * 4 + (iter % 4)) % 16, (iter as f32) + (tid as f32));
+                        let v = tc.get((tid * 4) % 16);
+                        assert!(v.is_finite());
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(t.to_vec().iter().all(|v| v.is_finite()));
     }
 }

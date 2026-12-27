@@ -19,6 +19,280 @@ pub fn cuda_sync() -> Result<()> {
     Ok(()) // no-op when CUDA not available
 }
 
+/// Launch batched GPU Damped Fractional Sum-Product BP (`kernels/qec_bp.cu`)
+/// across `batch_size` QEC shots simultaneously (1 CUDA block / 256 threads per shot).
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_qec_bp_batch(
+    check_ptr: &[u32],
+    check_vars: &[u32],
+    var_ptr: &[u32],
+    var_checks: &[u32],
+    var_c2v_slots: &[u32],
+    prior_llr: &[f32],
+    det_is_prim: &[u8],
+    syndromes: &[u8],
+    batch_size: usize,
+    num_checks: usize,
+    num_vars: usize,
+    bp_iters: usize,
+    gamma: f32,
+    msg_scale: f32,
+    prim_msg_weight: f32,
+) -> Result<Vec<f32>> {
+    #[cfg(darkforest_cuda_kernels)]
+    {
+        extern "C" {
+            fn launch_qec_bp_batch(
+                h_check_ptr: *const u32,
+                h_check_vars: *const u32,
+                h_var_ptr: *const u32,
+                h_var_checks: *const u32,
+                h_var_c2v_slots: *const u32,
+                h_prior_llr: *const f32,
+                h_det_is_prim: *const u8,
+                h_syndromes: *const u8,
+                h_out_llrs: *mut f32,
+                batch_size: i32,
+                num_checks: i32,
+                num_vars: i32,
+                total_incidences: i32,
+                bp_iters: i32,
+                gamma: f32,
+                msg_scale: f32,
+                prim_msg_weight: f32,
+            ) -> i32;
+        }
+        let mut out = vec![0.0f32; batch_size * num_vars];
+        let rc = unsafe {
+            launch_qec_bp_batch(
+                check_ptr.as_ptr(),
+                check_vars.as_ptr(),
+                var_ptr.as_ptr(),
+                var_checks.as_ptr(),
+                var_c2v_slots.as_ptr(),
+                prior_llr.as_ptr(),
+                det_is_prim.as_ptr(),
+                syndromes.as_ptr(),
+                out.as_mut_ptr(),
+                batch_size as i32,
+                num_checks as i32,
+                num_vars as i32,
+                check_vars.len() as i32,
+                bp_iters as i32,
+                gamma,
+                msg_scale,
+                prim_msg_weight,
+            )
+        };
+        if rc != 0 {
+            return Err(anyhow::anyhow!(
+                "CUDA launch_qec_bp_batch failed with cudaError_t={rc}"
+            ));
+        }
+        return Ok(out);
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (
+            check_ptr,
+            check_vars,
+            var_ptr,
+            var_checks,
+            var_c2v_slots,
+            prior_llr,
+            det_is_prim,
+            syndromes,
+            batch_size,
+            num_checks,
+            num_vars,
+            bp_iters,
+            gamma,
+            msg_scale,
+            prim_msg_weight,
+        );
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}
+
+/// Persistent GPU-resident QEC Belief Propagation context (zero per-batch `cudaMalloc`/`cudaFree`).
+pub struct CudaQecContext {
+    #[cfg(darkforest_cuda_kernels)]
+    handle: *mut std::ffi::c_void,
+    pub max_batch: usize,
+    pub num_checks: usize,
+    pub num_vars: usize,
+}
+
+unsafe impl Send for CudaQecContext {}
+
+impl CudaQecContext {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        check_ptr: &[u32],
+        check_vars: &[u32],
+        var_ptr: &[u32],
+        var_checks: &[u32],
+        var_c2v_slots: &[u32],
+        prior_llr: &[f32],
+        det_is_prim: &[u8],
+        max_batch: usize,
+        num_checks: usize,
+        num_vars: usize,
+    ) -> Result<Self> {
+        #[cfg(darkforest_cuda_kernels)]
+        {
+            extern "C" {
+                fn qec_bp_ctx_create(
+                    h_check_ptr: *const u32,
+                    h_check_vars: *const u32,
+                    h_var_ptr: *const u32,
+                    h_var_checks: *const u32,
+                    h_var_c2v_slots: *const u32,
+                    h_prior_llr: *const f32,
+                    h_det_is_prim: *const u8,
+                    max_batch: i32,
+                    num_checks: i32,
+                    num_vars: i32,
+                    total_incidences: i32,
+                ) -> *mut std::ffi::c_void;
+            }
+            let handle = unsafe {
+                qec_bp_ctx_create(
+                    check_ptr.as_ptr(),
+                    check_vars.as_ptr(),
+                    var_ptr.as_ptr(),
+                    var_checks.as_ptr(),
+                    var_c2v_slots.as_ptr(),
+                    prior_llr.as_ptr(),
+                    det_is_prim.as_ptr(),
+                    max_batch as i32,
+                    num_checks as i32,
+                    num_vars as i32,
+                    check_vars.len() as i32,
+                )
+            };
+            if handle.is_null() {
+                return Err(anyhow::anyhow!("qec_bp_ctx_create failed on GPU"));
+            }
+            return Ok(Self {
+                handle,
+                max_batch,
+                num_checks,
+                num_vars,
+            });
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (
+                check_ptr,
+                check_vars,
+                var_ptr,
+                var_checks,
+                var_c2v_slots,
+                prior_llr,
+                det_is_prim,
+                max_batch,
+                num_checks,
+                num_vars,
+            );
+            Err(anyhow::Error::msg("CUDA kernels not compiled"))
+        }
+    }
+
+    pub fn update_priors(&mut self, prior_llr: &[f32]) -> Result<()> {
+        if prior_llr.len() != self.num_vars {
+            return Err(anyhow::anyhow!("prior_llr length mismatch"));
+        }
+        #[cfg(darkforest_cuda_kernels)]
+        {
+            extern "C" {
+                fn qec_bp_ctx_update_priors(raw_ctx: *mut std::ffi::c_void, h_prior_llr: *const f32) -> i32;
+            }
+            let rc = unsafe { qec_bp_ctx_update_priors(self.handle, prior_llr.as_ptr()) };
+            if rc != 0 {
+                return Err(anyhow::anyhow!("qec_bp_ctx_update_priors failed: {rc}"));
+            }
+            return Ok(());
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+
+    pub fn run_batch(
+        &mut self,
+        syndromes: &[u8],
+        out_llrs: &mut [f32],
+        batch_size: usize,
+        bp_iters: usize,
+        gamma: f32,
+        msg_scale: f32,
+        prim_msg_weight: f32,
+    ) -> Result<()> {
+        if batch_size > self.max_batch {
+            return Err(anyhow::anyhow!(
+                "batch_size {batch_size} exceeds CudaQecContext max_batch {}",
+                self.max_batch
+            ));
+        }
+        if syndromes.len() < batch_size * self.num_checks
+            || out_llrs.len() < batch_size * self.num_vars
+        {
+            return Err(anyhow::anyhow!("buffer size mismatch in CudaQecContext::run_batch"));
+        }
+        #[cfg(darkforest_cuda_kernels)]
+        {
+            extern "C" {
+                fn qec_bp_ctx_run_batch(
+                    raw_ctx: *mut std::ffi::c_void,
+                    h_syndromes: *const u8,
+                    h_out_llrs: *mut f32,
+                    batch_size: i32,
+                    bp_iters: i32,
+                    gamma: f32,
+                    msg_scale: f32,
+                    prim_msg_weight: f32,
+                ) -> i32;
+            }
+            let rc = unsafe {
+                qec_bp_ctx_run_batch(
+                    self.handle,
+                    syndromes.as_ptr(),
+                    out_llrs.as_mut_ptr(),
+                    batch_size as i32,
+                    bp_iters as i32,
+                    gamma,
+                    msg_scale,
+                    prim_msg_weight,
+                )
+            };
+            if rc != 0 {
+                return Err(anyhow::anyhow!("qec_bp_ctx_run_batch failed: {rc}"));
+            }
+            return Ok(());
+        }
+        #[cfg(not(darkforest_cuda_kernels))]
+        {
+            let _ = (bp_iters, gamma, msg_scale, prim_msg_weight);
+            Err(anyhow::Error::msg("CUDA kernels not compiled"))
+        }
+    }
+}
+
+impl Drop for CudaQecContext {
+    fn drop(&mut self) {
+        #[cfg(darkforest_cuda_kernels)]
+        unsafe {
+            extern "C" {
+                fn qec_bp_ctx_destroy(raw_ctx: *mut std::ffi::c_void);
+            }
+            if !self.handle.is_null() {
+                qec_bp_ctx_destroy(self.handle);
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 pub fn cuda_reduce_sum(in_ptr: *const f32, out_ptr: *mut f32, n: usize) -> Result<()> {
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
@@ -810,6 +1084,9 @@ pub fn cuda_fused_attention(
     scale: f32,
     causal: bool,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -854,6 +1131,9 @@ pub fn cuda_flash_mha_forward(
     causal: bool,
     use_bf16: bool,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -909,6 +1189,9 @@ pub fn cuda_flash_mha_backward(
     causal: bool,
     use_bf16: bool,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -967,6 +1250,9 @@ pub fn cuda_fused_mha_forward(
     scale: f32,
     causal: bool,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -1279,6 +1565,9 @@ pub fn cuda_fused_mha_decode_kv(
     d_head: usize,
     scale: f32,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -1380,6 +1669,9 @@ pub fn cuda_fused_mha_decode_kv_splitk(
     scale: f32,
     chunk_size: usize,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -1431,6 +1723,9 @@ pub fn cuda_paged_mha_decode_kv(
     scale: f32,
     page_size: usize,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -1482,6 +1777,9 @@ pub fn cuda_paged_mha_decode_kv_splitk(
     page_size: usize,
     chunk_size: usize,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -1537,6 +1835,9 @@ pub fn cuda_paged_mha_decode_kv_bf16(
     scale: f32,
     page_size: usize,
 ) -> Result<()> {
+    if d_head == 0 || d_head > 128 {
+        anyhow::bail!("CUDA attention d_head ({d_head}) must be in 1..=128");
+    }
     #[cfg(darkforest_cuda_kernels)]
     unsafe {
         extern "C" {
@@ -1794,7 +2095,6 @@ pub fn cuda_lindblad_batch_rk4_f64(
         Err(anyhow::Error::msg("CUDA kernels not compiled"))
     }
 }
-
 /// Fused Shared-Memory Multi-Head Delta-Rule Fast-Weight Scan on GPU (`sm_120`).
 ///
 /// Each CUDA block owns one `(batch, head)` and keeps the entire `D x D` fast-weight
@@ -1867,5 +2167,3 @@ pub fn cuda_delta_scan_fwd_host(
         Err(anyhow::Error::msg("CUDA kernels not compiled"))
     }
 }
-
-

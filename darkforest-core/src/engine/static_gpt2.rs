@@ -58,6 +58,16 @@ struct LayerActivations {
 /// Since backward executes sequentially (layer N-1 down to 0), these intermediate
 /// gradient activation tensors are safely shared across all layers.
 #[cfg(feature = "cuda")]
+struct LayerWeightsBf16 {
+    wq: darkforest_cuda::memory::CudaBuffer,
+    wk: darkforest_cuda::memory::CudaBuffer,
+    wv: darkforest_cuda::memory::CudaBuffer,
+    wo: darkforest_cuda::memory::CudaBuffer,
+    w1: darkforest_cuda::memory::CudaBuffer,
+    w2: darkforest_cuda::memory::CudaBuffer,
+}
+
+#[cfg(feature = "cuda")]
 struct LayerBackwardScratch {
     // Upstream gradient flowing into layer
     dx: DeviceTensor, // [seq, d_model]
@@ -136,11 +146,11 @@ pub struct StaticGPT2 {
     // Per-layer weights
     layers: Vec<LayerWeights>,
 
-    // Forward activation buffers
+    // Forward activation buffers (single shared LayerActivations via activation checkpointing)
     tok_out: DeviceTensor,   // [seq, d_model]
     pos_out: DeviceTensor,   // [seq, d_model]
-    x_in: Vec<DeviceTensor>, // [n_layers+1][seq, d_model] — x entering each layer + final
-    layer_acts: Vec<LayerActivations>,
+    x_in: Vec<DeviceTensor>, // [n_layers+1][seq, d_model] — checkpointed layer inputs + final
+    layer_act: LayerActivations,
     ln_f_out: DeviceTensor,    // [seq, d_model]
     ln_f_mean: DeviceTensor,   // [seq]
     ln_f_rstd: DeviceTensor,   // [seq]
@@ -166,6 +176,8 @@ pub struct StaticGPT2 {
 
     // Reusable dx residual accumulator
     dx_comb: DeviceTensor, // [seq, d_model]
+    // On-device scalar L2 norm squared accumulator for zero-sync grad clipping
+    grad_norm_sq: DeviceTensor, // [1]
 
     // AdamW state
     step_count: usize,
@@ -189,6 +201,13 @@ pub struct StaticGPT2 {
 
     // CUDA Graph executable for the step
     graph_exec: Option<darkforest_cuda::CudaGraphExec>,
+
+    // Mixed-precision BF16 mode (lazy scratch + persistent weight shadows when enabled)
+    use_bf16: bool,
+    bf16_a: Option<darkforest_cuda::memory::CudaBuffer>,
+    bf16_c: Option<darkforest_cuda::memory::CudaBuffer>,
+    layers_bf16: Option<Vec<LayerWeightsBf16>>,
+    lm_head_bf16: Option<darkforest_cuda::memory::CudaBuffer>,
 
     // Pre-allocated Key-Value cache for single-token autoregressive decoding
     decode_k_cache: Vec<DeviceTensor>, // [n_layers][seq_len, d_model]
@@ -299,7 +318,6 @@ impl StaticGPT2 {
         let lm_head = randn_device(vec![vocab_size, d_model], std_dev)?;
 
         let mut layers = Vec::with_capacity(n_layers);
-        let mut layer_acts = Vec::with_capacity(n_layers);
         let mut layer_grads = Vec::with_capacity(n_layers);
         let mut layer_moments = Vec::with_capacity(n_layers);
         let mut attn_contexts = Vec::with_capacity(n_layers);
@@ -361,23 +379,6 @@ impl StaticGPT2 {
                 b2,
             });
 
-            // Pre-allocate activation buffers for this layer
-            layer_acts.push(LayerActivations {
-                ln1_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
-                ln1_mean: DeviceTensor::zeros(vec![seq_len])?,
-                ln1_rstd: DeviceTensor::zeros(vec![seq_len])?,
-                q: DeviceTensor::zeros(vec![seq_len, d_model])?,
-                k: DeviceTensor::zeros(vec![seq_len, d_model])?,
-                v: DeviceTensor::zeros(vec![seq_len, d_model])?,
-                attn_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
-                x_mid: DeviceTensor::zeros(vec![seq_len, d_model])?,
-                ln2_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
-                ln2_mean: DeviceTensor::zeros(vec![seq_len])?,
-                ln2_rstd: DeviceTensor::zeros(vec![seq_len])?,
-                mlp_h: DeviceTensor::zeros(vec![seq_len, d_ff])?,
-                mlp_a: DeviceTensor::zeros(vec![seq_len, d_ff])?,
-            });
-
             // Pre-allocate parameter gradient buffers (intermediate activations shared in bwd_scratch)
             layer_grads.push(LayerGrads {
                 d_w2: DeviceTensor::zeros(vec![d_model, d_ff])?,
@@ -406,6 +407,23 @@ impl StaticGPT2 {
             )?));
         }
 
+        // Single shared LayerActivations buffer (activation checkpointing: 12x VRAM cut)
+        let layer_act = LayerActivations {
+            ln1_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
+            ln1_mean: DeviceTensor::zeros(vec![seq_len])?,
+            ln1_rstd: DeviceTensor::zeros(vec![seq_len])?,
+            q: DeviceTensor::zeros(vec![seq_len, d_model])?,
+            k: DeviceTensor::zeros(vec![seq_len, d_model])?,
+            v: DeviceTensor::zeros(vec![seq_len, d_model])?,
+            attn_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
+            x_mid: DeviceTensor::zeros(vec![seq_len, d_model])?,
+            ln2_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
+            ln2_mean: DeviceTensor::zeros(vec![seq_len])?,
+            ln2_rstd: DeviceTensor::zeros(vec![seq_len])?,
+            mlp_h: DeviceTensor::zeros(vec![seq_len, d_ff])?,
+            mlp_a: DeviceTensor::zeros(vec![seq_len, d_ff])?,
+        };
+
         // Shared backward scratch across all layers (allocated ONCE)
         let bwd_scratch = LayerBackwardScratch {
             dx: DeviceTensor::zeros(vec![seq_len, d_model])?,
@@ -419,8 +437,14 @@ impl StaticGPT2 {
             d_ln1_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
         };
 
-        // Chunked Cross-Entropy buffers (bounded to chunk_size <= 512, saving gigabytes at long context)
-        let chunk_size = seq_len.min(512);
+        // Chunked Cross-Entropy buffers (saving gigabytes at long context)
+        let chunk_size = if seq_len >= 16_384 {
+            128
+        } else if seq_len >= 4096 {
+            256
+        } else {
+            seq_len.min(512)
+        };
         let chunk_logits = DeviceTensor::zeros(vec![chunk_size, vocab_size])?;
         let chunk_d_logits = DeviceTensor::zeros(vec![chunk_size, vocab_size])?;
 
@@ -492,7 +516,7 @@ impl StaticGPT2 {
             ln_f_beta,
             lm_head,
             layers,
-            layer_acts,
+            layer_act,
             tok_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
             pos_out: DeviceTensor::zeros(vec![seq_len, d_model])?,
             x_in,
@@ -513,6 +537,7 @@ impl StaticGPT2 {
             d_tok_emb: DeviceTensor::zeros(vec![vocab_size, d_model])?,
             d_pos_emb: DeviceTensor::zeros(vec![seq_len, d_model])?,
             dx_comb: DeviceTensor::zeros(vec![seq_len, d_model])?,
+            grad_norm_sq: DeviceTensor::zeros(vec![1])?,
             step_count: 0,
             lr,
             beta1: 0.9,
@@ -532,6 +557,11 @@ impl StaticGPT2 {
             h_input_u32: vec![0u32; seq_len],
             h_target_u32: vec![0u32; seq_len],
             graph_exec: None,
+            use_bf16: false,
+            bf16_a: None,
+            bf16_c: None,
+            layers_bf16: None,
+            lm_head_bf16: None,
 
             // KV-Cache decoding buffers
             decode_k_cache,
@@ -1285,11 +1315,121 @@ impl StaticGPT2 {
     }
 
 
+    /// Execute forward pass for transformer layer `l`, writing activations into `self.layer_act`
+    /// and `lse` into `self.attn_contexts[l]`. If `write_next_x` is true, also updates `self.x_in[l + 1]`.
+    fn forward_layer(&mut self, l: usize, write_next_x: bool) -> Result<()> {
+        let scale = (self.d_model as f32 / self.n_heads as f32).powf(-0.5);
+        let lw = &self.layers[l];
+        let la = &mut self.layer_act;
+        let use_bf16 = self.use_bf16;
+
+        // LayerNorm 1
+        self.x_in[l].layernorm_into(
+            Some(&lw.ln1_gamma),
+            Some(&lw.ln1_beta),
+            &mut la.ln1_out,
+            &mut la.ln1_mean,
+            &mut la.ln1_rstd,
+        )?;
+
+        // Q, K, V projections
+        if use_bf16 {
+            let a_buf = self.bf16_a.as_mut().unwrap();
+            let lw_bf16 = &self.layers_bf16.as_ref().unwrap()[l];
+            la.ln1_out.cast_to_bf16(a_buf)?;
+            DeviceTensor::linear_bf16_precast_xw_into(
+                a_buf, self.seq_len, self.d_model, &lw_bf16.wq, self.d_model, Some(&lw.bq), &mut la.q,
+            )?;
+            DeviceTensor::linear_bf16_precast_xw_into(
+                a_buf, self.seq_len, self.d_model, &lw_bf16.wk, self.d_model, Some(&lw.bk), &mut la.k,
+            )?;
+            DeviceTensor::linear_bf16_precast_xw_into(
+                a_buf, self.seq_len, self.d_model, &lw_bf16.wv, self.d_model, Some(&lw.bv), &mut la.v,
+            )?;
+        } else {
+            la.ln1_out.linear_into(&lw.wq, Some(&lw.bq), &mut la.q)?;
+            la.ln1_out.linear_into(&lw.wk, Some(&lw.bk), &mut la.k)?;
+            la.ln1_out.linear_into(&lw.wv, Some(&lw.bv), &mut la.v)?;
+        }
+
+        // Multi-Head FlashAttention-2
+        self.attn_contexts[l].forward_flash_device_into(
+            &la.q,
+            &la.k,
+            &la.v,
+            scale,
+            true,
+            use_bf16,
+            &mut la.attn_out,
+        )?;
+
+        // Output projection + first residual
+        if use_bf16 {
+            let a_buf = self.bf16_a.as_mut().unwrap();
+            let lw_bf16 = &self.layers_bf16.as_ref().unwrap()[l];
+            la.attn_out.linear_bf16_precast_w_into(
+                &lw_bf16.wo,
+                &[self.d_model, self.d_model],
+                Some(&lw.bo),
+                &mut self.fwd_intermediate,
+                a_buf,
+            )?;
+        } else {
+            la.attn_out
+                .linear_into(&lw.wo, Some(&lw.bo), &mut self.fwd_intermediate)?;
+        }
+        self.x_in[l].add_into(&self.fwd_intermediate, &mut la.x_mid)?;
+
+        // LayerNorm 2
+        la.x_mid.layernorm_into(
+            Some(&lw.ln2_gamma),
+            Some(&lw.ln2_beta),
+            &mut la.ln2_out,
+            &mut la.ln2_mean,
+            &mut la.ln2_rstd,
+        )?;
+
+        // MLP: linear -> gelu -> linear
+        if use_bf16 {
+            let a_buf = self.bf16_a.as_mut().unwrap();
+            let lw_bf16 = &self.layers_bf16.as_ref().unwrap()[l];
+            la.ln2_out.linear_bf16_precast_w_into(
+                &lw_bf16.w1,
+                &[self.d_ff, self.d_model],
+                Some(&lw.b1),
+                &mut la.mlp_h,
+                a_buf,
+            )?;
+            la.mlp_h.gelu_into(&mut la.mlp_a)?;
+            if write_next_x {
+                la.mlp_a.linear_bf16_precast_w_into(
+                    &lw_bf16.w2,
+                    &[self.d_model, self.d_ff],
+                    Some(&lw.b2),
+                    &mut self.fwd_intermediate,
+                    a_buf,
+                )?;
+            }
+        } else {
+            la.ln2_out
+                .linear_into(&lw.w1, Some(&lw.b1), &mut la.mlp_h)?;
+            la.mlp_h.gelu_into(&mut la.mlp_a)?;
+            if write_next_x {
+                la.mlp_a
+                    .linear_into(&lw.w2, Some(&lw.b2), &mut self.fwd_intermediate)?;
+            }
+        }
+
+        // Second residual
+        if write_next_x {
+            la.x_mid.add_into(&self.fwd_intermediate, &mut self.x_in[l + 1])?;
+        }
+        Ok(())
+    }
+
     /// Forward kernel dispatch pass across embeddings, all transformer blocks, and final layernorm.
     /// Does not project full logits, maintaining linear memory scaling and avoiding VRAM spikes.
     fn forward_inner_features(&mut self) -> Result<()> {
-        let scale = (self.d_model as f32 / self.n_heads as f32).powf(-0.5);
-
         // Embeddings
         DeviceTensor::embedding_lookup_device_indices(
             &self.d_input_indices,
@@ -1308,56 +1448,7 @@ impl StaticGPT2 {
 
         // Transformer blocks
         for l in 0..self.n_layers {
-            let lw = &self.layers[l];
-            let la = &mut self.layer_acts[l];
-
-            // LayerNorm 1
-            self.x_in[l].layernorm_into(
-                Some(&lw.ln1_gamma),
-                Some(&lw.ln1_beta),
-                &mut la.ln1_out,
-                &mut la.ln1_mean,
-                &mut la.ln1_rstd,
-            )?;
-
-            // Q, K, V projections
-            la.ln1_out.linear_into(&lw.wq, Some(&lw.bq), &mut la.q)?;
-            la.ln1_out.linear_into(&lw.wk, Some(&lw.bk), &mut la.k)?;
-            la.ln1_out.linear_into(&lw.wv, Some(&lw.bv), &mut la.v)?;
-
-            // Multi-Head Flash Attention
-            self.attn_contexts[l].forward_device_into(
-                &la.q,
-                &la.k,
-                &la.v,
-                scale,
-                true,
-                &mut la.attn_out,
-            )?;
-
-            // Output projection + first residual
-            la.attn_out
-                .linear_into(&lw.wo, Some(&lw.bo), &mut self.fwd_intermediate)?;
-            self.x_in[l].add_into(&self.fwd_intermediate, &mut la.x_mid)?;
-
-            // LayerNorm 2
-            la.x_mid.layernorm_into(
-                Some(&lw.ln2_gamma),
-                Some(&lw.ln2_beta),
-                &mut la.ln2_out,
-                &mut la.ln2_mean,
-                &mut la.ln2_rstd,
-            )?;
-
-            // MLP: linear → gelu → linear
-            la.ln2_out
-                .linear_into(&lw.w1, Some(&lw.b1), &mut la.mlp_h)?;
-            la.mlp_h.gelu_into(&mut la.mlp_a)?;
-            la.mlp_a
-                .linear_into(&lw.w2, Some(&lw.b2), &mut self.fwd_intermediate)?;
-
-            // Second residual
-            la.x_mid.add_into(&self.fwd_intermediate, &mut self.x_in[l + 1])?;
+            self.forward_layer(l, true)?;
         }
 
         // Final LayerNorm
@@ -1387,32 +1478,69 @@ impl StaticGPT2 {
         let mut is_first = true;
         while start < self.seq_len {
             let chunk_len = (self.seq_len - start).min(self.chunk_size);
-            DeviceTensor::linear_slice_into(
-                &self.ln_f_out,
-                start,
-                chunk_len,
-                &self.lm_head,
-                &mut self.chunk_logits,
-            )?;
-            DeviceTensor::fused_chunked_logit_ce(
-                &mut self.chunk_logits,
-                &self.d_target_indices,
-                start,
-                chunk_len,
-                self.seq_len,
-                &mut self.chunk_d_logits,
-                &mut self.loss_tensor,
-            )?;
-            DeviceTensor::linear_backward_chunk_into(
-                &self.ln_f_out,
-                start,
-                chunk_len,
-                &self.lm_head,
-                &self.chunk_d_logits,
-                &mut self.d_ln_f_out,
-                &mut self.d_lm_head,
-                is_first,
-            )?;
+            if self.use_bf16 {
+                let a_buf = self.bf16_a.as_mut().unwrap();
+                let c_buf = self.bf16_c.as_mut().unwrap();
+                let lm_bf16 = self.lm_head_bf16.as_ref().unwrap();
+                DeviceTensor::linear_slice_bf16_precast_w_into(
+                    &self.ln_f_out,
+                    start,
+                    chunk_len,
+                    lm_bf16,
+                    &[self.vocab_size, self.d_model],
+                    &mut self.chunk_logits,
+                    a_buf,
+                )?;
+                DeviceTensor::fused_chunked_logit_ce(
+                    &mut self.chunk_logits,
+                    &self.d_target_indices,
+                    start,
+                    chunk_len,
+                    self.seq_len,
+                    &mut self.chunk_d_logits,
+                    &mut self.loss_tensor,
+                )?;
+                DeviceTensor::linear_backward_chunk_bf16_precast_w_into(
+                    &self.ln_f_out,
+                    start,
+                    chunk_len,
+                    lm_bf16,
+                    &[self.vocab_size, self.d_model],
+                    &self.chunk_d_logits,
+                    &mut self.d_ln_f_out,
+                    &mut self.d_lm_head,
+                    is_first,
+                    a_buf,
+                    c_buf,
+                )?;
+            } else {
+                DeviceTensor::linear_slice_into(
+                    &self.ln_f_out,
+                    start,
+                    chunk_len,
+                    &self.lm_head,
+                    &mut self.chunk_logits,
+                )?;
+                DeviceTensor::fused_chunked_logit_ce(
+                    &mut self.chunk_logits,
+                    &self.d_target_indices,
+                    start,
+                    chunk_len,
+                    self.seq_len,
+                    &mut self.chunk_d_logits,
+                    &mut self.loss_tensor,
+                )?;
+                DeviceTensor::linear_backward_chunk_into(
+                    &self.ln_f_out,
+                    start,
+                    chunk_len,
+                    &self.lm_head,
+                    &self.chunk_d_logits,
+                    &mut self.d_ln_f_out,
+                    &mut self.d_lm_head,
+                    is_first,
+                )?;
+            }
             is_first = false;
             start += chunk_len;
         }
@@ -1421,7 +1549,7 @@ impl StaticGPT2 {
             .async_download_scalar_f32(&self.pinned_loss)?;
 
         // ---------------------------------------------------------------
-        // BACKWARD PASS
+        // BACKWARD PASS (with Activation Checkpointing)
         // ---------------------------------------------------------------
         // Final LayerNorm backward
         DeviceTensor::layernorm_backward_into(
@@ -1435,40 +1563,68 @@ impl StaticGPT2 {
             Some(&mut self.d_ln_f_beta),
         )?;
 
-        // Transformer blocks backward (reverse order)
+        // Transformer blocks backward (reverse order, recomputing layer activations from x_in[l])
         let scale = (self.d_model as f32 / self.n_heads as f32).powf(-0.5);
         for l in (0..self.n_layers).rev() {
+            // Recompute layer `l` activations into `self.layer_act` and `lse` into `attn_contexts[l]`
+            self.forward_layer(l, false)?;
+
             let lw = &self.layers[l];
-            let la = &self.layer_acts[l];
+            let la = &self.layer_act;
             let lg = &mut self.layer_grads[l];
             let scratch = &mut self.bwd_scratch;
+            let use_bf16 = self.use_bf16;
 
             // --- MLP backward ---
             scratch.dx.copy_from(&self.dx_comb)?;
             let d_x_mid_from_above = &mut scratch.dx;
 
-            // w2 backward: d(mlp_a), d(w2), d(b2) directly using self.dx_comb as upstream grad
-            DeviceTensor::linear_backward_into(
-                &la.mlp_a,
-                &lw.w2,
-                &self.dx_comb,
-                &mut scratch.d_mlp_a,
-                &mut lg.d_w2,
-                Some(&mut lg.d_b2),
-            )?;
-
-            // gelu backward: d(mlp_h)
-            la.mlp_h.gelu_backward_into(&scratch.d_mlp_a, &mut scratch.d_mlp_h)?;
-
-            // w1 backward: d(ln2_out), d(w1), d(b1)
-            DeviceTensor::linear_backward_into(
-                &la.ln2_out,
-                &lw.w1,
-                &scratch.d_mlp_h,
-                &mut scratch.d_ln2_out,
-                &mut lg.d_w1,
-                Some(&mut lg.d_b1),
-            )?;
+            if use_bf16 {
+                let a_buf = self.bf16_a.as_mut().unwrap();
+                let c_buf = self.bf16_c.as_mut().unwrap();
+                let lw_bf16 = &self.layers_bf16.as_ref().unwrap()[l];
+                DeviceTensor::linear_backward_bf16_precast_w_into(
+                    &la.mlp_a,
+                    &lw_bf16.w2,
+                    &[self.d_model, self.d_ff],
+                    &self.dx_comb,
+                    &mut scratch.d_mlp_a,
+                    &mut lg.d_w2,
+                    Some(&mut lg.d_b2),
+                    a_buf,
+                    c_buf,
+                )?;
+                la.mlp_h.gelu_backward_into(&scratch.d_mlp_a, &mut scratch.d_mlp_h)?;
+                DeviceTensor::linear_backward_bf16_precast_w_into(
+                    &la.ln2_out,
+                    &lw_bf16.w1,
+                    &[self.d_ff, self.d_model],
+                    &scratch.d_mlp_h,
+                    &mut scratch.d_ln2_out,
+                    &mut lg.d_w1,
+                    Some(&mut lg.d_b1),
+                    a_buf,
+                    c_buf,
+                )?;
+            } else {
+                DeviceTensor::linear_backward_into(
+                    &la.mlp_a,
+                    &lw.w2,
+                    &self.dx_comb,
+                    &mut scratch.d_mlp_a,
+                    &mut lg.d_w2,
+                    Some(&mut lg.d_b2),
+                )?;
+                la.mlp_h.gelu_backward_into(&scratch.d_mlp_a, &mut scratch.d_mlp_h)?;
+                DeviceTensor::linear_backward_into(
+                    &la.ln2_out,
+                    &lw.w1,
+                    &scratch.d_mlp_h,
+                    &mut scratch.d_ln2_out,
+                    &mut lg.d_w1,
+                    Some(&mut lg.d_b1),
+                )?;
+            }
 
             // LayerNorm 2 backward into d_x_mid (accumulated in dx_comb)
             DeviceTensor::layernorm_backward_into(
@@ -1486,58 +1642,117 @@ impl StaticGPT2 {
             d_x_mid_from_above.add_inplace(&self.dx_comb)?;
 
             // --- Attention backward ---
-            // Output projection backward: d(attn_out), d(wo), d(bo) directly using d_x_mid_from_above
-            DeviceTensor::linear_backward_into(
-                &la.attn_out,
-                &lw.wo,
-                d_x_mid_from_above,
-                &mut scratch.d_attn_out,
-                &mut lg.d_wo,
-                Some(&mut lg.d_bo),
-            )?;
+            if use_bf16 {
+                let a_buf = self.bf16_a.as_mut().unwrap();
+                let c_buf = self.bf16_c.as_mut().unwrap();
+                let lw_bf16 = &self.layers_bf16.as_ref().unwrap()[l];
+                DeviceTensor::linear_backward_bf16_precast_w_into(
+                    &la.attn_out,
+                    &lw_bf16.wo,
+                    &[self.d_model, self.d_model],
+                    d_x_mid_from_above,
+                    &mut scratch.d_attn_out,
+                    &mut lg.d_wo,
+                    Some(&mut lg.d_bo),
+                    a_buf,
+                    c_buf,
+                )?;
+            } else {
+                DeviceTensor::linear_backward_into(
+                    &la.attn_out,
+                    &lw.wo,
+                    d_x_mid_from_above,
+                    &mut scratch.d_attn_out,
+                    &mut lg.d_wo,
+                    Some(&mut lg.d_bo),
+                )?;
+            }
 
-            // Fused online-softmax attention backward: d(q), d(k), d(v)
-            self.attn_contexts[l].backward_device_into(
+            // FlashAttention-2 O(S) zero-atomic backward: d(q), d(k), d(v)
+            self.attn_contexts[l].backward_flash_device_into(
                 &la.q,
                 &la.k,
                 &la.v,
+                &la.attn_out,
                 &scratch.d_attn_out,
                 scale,
                 true,
+                use_bf16,
                 &mut scratch.d_q,
                 &mut scratch.d_k,
                 &mut scratch.d_v,
             )?;
 
-            // Q proj backward into d_ln1_out (beta = 0.0)
-            DeviceTensor::linear_backward_into(
-                &la.ln1_out,
-                &lw.wq,
-                &scratch.d_q,
-                &mut scratch.d_ln1_out,
-                &mut lg.d_wq,
-                Some(&mut lg.d_bq),
-            )?;
-
-            // K proj backward accumulating directly into d_ln1_out (beta = 1.0)
-            DeviceTensor::linear_backward_accumulate_into(
-                &la.ln1_out,
-                &lw.wk,
-                &scratch.d_k,
-                &mut scratch.d_ln1_out,
-                &mut lg.d_wk,
-                Some(&mut lg.d_bk),
-            )?;
-
-            // V proj backward accumulating directly into d_ln1_out (beta = 1.0)
-            DeviceTensor::linear_backward_accumulate_into(
-                &la.ln1_out,
-                &lw.wv,
-                &scratch.d_v,
-                &mut scratch.d_ln1_out,
-                &mut lg.d_wv,
-                Some(&mut lg.d_bv),
-            )?;
+            if use_bf16 {
+                let a_buf = self.bf16_a.as_mut().unwrap();
+                let c_buf = self.bf16_c.as_mut().unwrap();
+                let lw_bf16 = &self.layers_bf16.as_ref().unwrap()[l];
+                la.ln1_out.cast_to_bf16(a_buf)?;
+                DeviceTensor::linear_backward_bf16_precast_xw_into(
+                    a_buf,
+                    self.seq_len,
+                    self.d_model,
+                    &lw_bf16.wq,
+                    self.d_model,
+                    &scratch.d_q,
+                    &mut scratch.d_ln1_out,
+                    false,
+                    &mut lg.d_wq,
+                    Some(&mut lg.d_bq),
+                    c_buf,
+                )?;
+                DeviceTensor::linear_backward_bf16_precast_xw_into(
+                    a_buf,
+                    self.seq_len,
+                    self.d_model,
+                    &lw_bf16.wk,
+                    self.d_model,
+                    &scratch.d_k,
+                    &mut scratch.d_ln1_out,
+                    true,
+                    &mut lg.d_wk,
+                    Some(&mut lg.d_bk),
+                    c_buf,
+                )?;
+                DeviceTensor::linear_backward_bf16_precast_xw_into(
+                    a_buf,
+                    self.seq_len,
+                    self.d_model,
+                    &lw_bf16.wv,
+                    self.d_model,
+                    &scratch.d_v,
+                    &mut scratch.d_ln1_out,
+                    true,
+                    &mut lg.d_wv,
+                    Some(&mut lg.d_bv),
+                    c_buf,
+                )?;
+            } else {
+                DeviceTensor::linear_backward_into(
+                    &la.ln1_out,
+                    &lw.wq,
+                    &scratch.d_q,
+                    &mut scratch.d_ln1_out,
+                    &mut lg.d_wq,
+                    Some(&mut lg.d_bq),
+                )?;
+                DeviceTensor::linear_backward_accumulate_into(
+                    &la.ln1_out,
+                    &lw.wk,
+                    &scratch.d_k,
+                    &mut scratch.d_ln1_out,
+                    &mut lg.d_wk,
+                    Some(&mut lg.d_bk),
+                )?;
+                DeviceTensor::linear_backward_accumulate_into(
+                    &la.ln1_out,
+                    &lw.wv,
+                    &scratch.d_v,
+                    &mut scratch.d_ln1_out,
+                    &mut lg.d_wv,
+                    Some(&mut lg.d_bv),
+                )?;
+            }
 
             // LayerNorm 1 backward into self.dx_comb
             DeviceTensor::layernorm_backward_into(
@@ -1574,19 +1789,13 @@ impl StaticGPT2 {
         )?;
 
         // ---------------------------------------------------------------
-        // GRADIENT NORM CLIPPING (optional)
-        // Downloads gradient tensors to host, computes global L2 norm, then
-        // scales every gradient DeviceTensor by clip_scale if needed.
-        // This is a one-time CPU sync per step and only fires when enabled.
+        // GRADIENT NORM CLIPPING (optional, 100% on-device, zero CPU sync)
         // ---------------------------------------------------------------
         if let Some(max_norm) = self.max_grad_norm {
-            // Collect all gradient DeviceTensor references into a scratch list
-            // so we can compute the global squared norm.
-            let mut sq_sum = 0.0f32;
+            self.grad_norm_sq.zero_()?;
             macro_rules! acc_norm {
                 ($g:expr) => {
-                    let host = $g.download()?;
-                    sq_sum += host.iter().map(|v| v * v).sum::<f32>();
+                    $g.l2_norm_sq_acc(&mut self.grad_norm_sq)?;
                 };
             }
             acc_norm!(self.d_tok_emb);
@@ -1612,38 +1821,33 @@ impl StaticGPT2 {
                 acc_norm!(lg.d_w2);
                 acc_norm!(lg.d_b2);
             }
-            let global_norm = sq_sum.sqrt();
-            if global_norm > max_norm {
-                let clip_scale = max_norm / (global_norm + 1e-8);
-                macro_rules! clip_grad {
-                    ($g:expr) => {{
-                        let scaled = $g.scale(clip_scale)?;
-                        $g.copy_from(&scaled)?;
-                    }};
-                }
-                clip_grad!(self.d_tok_emb);
-                clip_grad!(self.d_pos_emb);
-                clip_grad!(self.d_ln_f_gamma);
-                clip_grad!(self.d_ln_f_beta);
-                clip_grad!(self.d_lm_head);
-                for lg in &mut self.layer_grads {
-                    clip_grad!(lg.d_ln1_gamma);
-                    clip_grad!(lg.d_ln1_beta);
-                    clip_grad!(lg.d_wq);
-                    clip_grad!(lg.d_bq);
-                    clip_grad!(lg.d_wk);
-                    clip_grad!(lg.d_bk);
-                    clip_grad!(lg.d_wv);
-                    clip_grad!(lg.d_bv);
-                    clip_grad!(lg.d_wo);
-                    clip_grad!(lg.d_bo);
-                    clip_grad!(lg.d_ln2_gamma);
-                    clip_grad!(lg.d_ln2_beta);
-                    clip_grad!(lg.d_w1);
-                    clip_grad!(lg.d_b1);
-                    clip_grad!(lg.d_w2);
-                    clip_grad!(lg.d_b2);
-                }
+            macro_rules! clip_grad {
+                ($g:expr) => {
+                    $g.clip_grad_by_norm_sq(&self.grad_norm_sq, max_norm)?;
+                };
+            }
+            clip_grad!(self.d_tok_emb);
+            clip_grad!(self.d_pos_emb);
+            clip_grad!(self.d_ln_f_gamma);
+            clip_grad!(self.d_ln_f_beta);
+            clip_grad!(self.d_lm_head);
+            for lg in &mut self.layer_grads {
+                clip_grad!(lg.d_ln1_gamma);
+                clip_grad!(lg.d_ln1_beta);
+                clip_grad!(lg.d_wq);
+                clip_grad!(lg.d_bq);
+                clip_grad!(lg.d_wk);
+                clip_grad!(lg.d_bk);
+                clip_grad!(lg.d_wv);
+                clip_grad!(lg.d_bv);
+                clip_grad!(lg.d_wo);
+                clip_grad!(lg.d_bo);
+                clip_grad!(lg.d_ln2_gamma);
+                clip_grad!(lg.d_ln2_beta);
+                clip_grad!(lg.d_w1);
+                clip_grad!(lg.d_b1);
+                clip_grad!(lg.d_w2);
+                clip_grad!(lg.d_b2);
             }
         }
 
@@ -1663,12 +1867,24 @@ impl StaticGPT2 {
                 )?;
             };
         }
+        macro_rules! update_bf16 {
+            ($p:expr, $g:expr, $mom:expr, $shadow:expr) => {
+                DeviceTensor::adamw_update_with_bf16(
+                    &$p, &$mom.m, &$mom.v, &$g, &mut $shadow, lr, b1, b2, eps, wd, bc1, bc2,
+                )?;
+            };
+        }
 
         update!(self.tok_emb, self.d_tok_emb, self.m_tok);
         update!(self.pos_emb, self.d_pos_emb, self.m_pos);
         update!(self.ln_f_gamma, self.d_ln_f_gamma, self.m_ln_f_gamma);
         update!(self.ln_f_beta, self.d_ln_f_beta, self.m_ln_f_beta);
-        update!(self.lm_head, self.d_lm_head, self.m_lm_head);
+        if self.use_bf16 {
+            let lm_bf16 = self.lm_head_bf16.as_mut().unwrap();
+            update_bf16!(self.lm_head, self.d_lm_head, self.m_lm_head, *lm_bf16);
+        } else {
+            update!(self.lm_head, self.d_lm_head, self.m_lm_head);
+        }
 
         for l in 0..self.n_layers {
             let lw = &mut self.layers[l];
@@ -1676,20 +1892,30 @@ impl StaticGPT2 {
             let lm = &mut self.layer_moments[l];
             update!(lw.ln1_gamma, lg.d_ln1_gamma, lm.ln1_gamma);
             update!(lw.ln1_beta, lg.d_ln1_beta, lm.ln1_beta);
-            update!(lw.wq, lg.d_wq, lm.wq);
             update!(lw.bq, lg.d_bq, lm.bq);
-            update!(lw.wk, lg.d_wk, lm.wk);
             update!(lw.bk, lg.d_bk, lm.bk);
-            update!(lw.wv, lg.d_wv, lm.wv);
             update!(lw.bv, lg.d_bv, lm.bv);
-            update!(lw.wo, lg.d_wo, lm.wo);
             update!(lw.bo, lg.d_bo, lm.bo);
             update!(lw.ln2_gamma, lg.d_ln2_gamma, lm.ln2_gamma);
             update!(lw.ln2_beta, lg.d_ln2_beta, lm.ln2_beta);
-            update!(lw.w1, lg.d_w1, lm.w1);
             update!(lw.b1, lg.d_b1, lm.b1);
-            update!(lw.w2, lg.d_w2, lm.w2);
             update!(lw.b2, lg.d_b2, lm.b2);
+            if self.use_bf16 {
+                let lw_bf16 = &mut self.layers_bf16.as_mut().unwrap()[l];
+                update_bf16!(lw.wq, lg.d_wq, lm.wq, lw_bf16.wq);
+                update_bf16!(lw.wk, lg.d_wk, lm.wk, lw_bf16.wk);
+                update_bf16!(lw.wv, lg.d_wv, lm.wv, lw_bf16.wv);
+                update_bf16!(lw.wo, lg.d_wo, lm.wo, lw_bf16.wo);
+                update_bf16!(lw.w1, lg.d_w1, lm.w1, lw_bf16.w1);
+                update_bf16!(lw.w2, lg.d_w2, lm.w2, lw_bf16.w2);
+            } else {
+                update!(lw.wq, lg.d_wq, lm.wq);
+                update!(lw.wk, lg.d_wk, lm.wk);
+                update!(lw.wv, lg.d_wv, lm.wv);
+                update!(lw.wo, lg.d_wo, lm.wo);
+                update!(lw.w1, lg.d_w1, lm.w1);
+                update!(lw.w2, lg.d_w2, lm.w2);
+            }
         }
 
         Ok(self.pinned_loss.read_f32())
@@ -1698,6 +1924,83 @@ impl StaticGPT2 {
     // -----------------------------------------------------------------------
     // HYPER-PARAMETER SETTERS  (safe to call between steps)
     // -----------------------------------------------------------------------
+
+    fn sync_bf16_shadows(&mut self) -> Result<()> {
+        if let Some(ref mut lm_bf16) = self.lm_head_bf16 {
+            self.lm_head.cast_to_bf16(lm_bf16)?;
+        }
+        if let Some(ref mut layers_bf16) = self.layers_bf16 {
+            for (lw, lw_bf16) in self.layers.iter().zip(layers_bf16.iter_mut()) {
+                lw.wq.cast_to_bf16(&mut lw_bf16.wq)?;
+                lw.wk.cast_to_bf16(&mut lw_bf16.wk)?;
+                lw.wv.cast_to_bf16(&mut lw_bf16.wv)?;
+                lw.wo.cast_to_bf16(&mut lw_bf16.wo)?;
+                lw.w1.cast_to_bf16(&mut lw_bf16.w1)?;
+                lw.w2.cast_to_bf16(&mut lw_bf16.w2)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Enable or disable BF16 mixed-precision Tensor Core execution with persistent BF16 weight shadows.
+    pub fn set_bf16(&mut self, enabled: bool) -> Result<()> {
+        if self.use_bf16 != enabled {
+            self.graph_exec = None;
+        }
+        if enabled {
+            let allocator = std::sync::Arc::new(darkforest_cuda::memory::GpuAllocator);
+            if self.bf16_a.is_none() {
+                let max_act = (self.seq_len * self.d_ff).max(self.seq_len * self.d_model);
+                let max_grad = (self.chunk_size * self.vocab_size)
+                    .max(self.seq_len * self.d_ff)
+                    .max(self.seq_len * self.d_model);
+                self.bf16_a = Some(darkforest_cuda::memory::CudaBuffer::new(
+                    max_act * 2,
+                    allocator.clone(),
+                )?);
+                self.bf16_c = Some(darkforest_cuda::memory::CudaBuffer::new(
+                    max_grad * 2,
+                    allocator.clone(),
+                )?);
+            }
+            if self.lm_head_bf16.is_none() {
+                self.lm_head_bf16 = Some(darkforest_cuda::memory::CudaBuffer::new(
+                    self.vocab_size * self.d_model * 2,
+                    allocator.clone(),
+                )?);
+            }
+            if self.layers_bf16.is_none() {
+                let mut vec_l = Vec::with_capacity(self.n_layers);
+                for _ in 0..self.n_layers {
+                    let qkvo_bytes = self.d_model * self.d_model * 2;
+                    let mlp_bytes = self.d_ff * self.d_model * 2;
+                    vec_l.push(LayerWeightsBf16 {
+                        wq: darkforest_cuda::memory::CudaBuffer::new(qkvo_bytes, allocator.clone())?,
+                        wk: darkforest_cuda::memory::CudaBuffer::new(qkvo_bytes, allocator.clone())?,
+                        wv: darkforest_cuda::memory::CudaBuffer::new(qkvo_bytes, allocator.clone())?,
+                        wo: darkforest_cuda::memory::CudaBuffer::new(qkvo_bytes, allocator.clone())?,
+                        w1: darkforest_cuda::memory::CudaBuffer::new(mlp_bytes, allocator.clone())?,
+                        w2: darkforest_cuda::memory::CudaBuffer::new(mlp_bytes, allocator.clone())?,
+                    });
+                }
+                self.layers_bf16 = Some(vec_l);
+            }
+            self.sync_bf16_shadows()?;
+        } else {
+            self.bf16_a = None;
+            self.bf16_c = None;
+            self.layers_bf16 = None;
+            self.lm_head_bf16 = None;
+        }
+        self.use_bf16 = enabled;
+        Ok(())
+    }
+
+    /// Return whether BF16 mixed-precision execution is enabled.
+    #[inline]
+    pub fn is_bf16(&self) -> bool {
+        self.use_bf16
+    }
 
     /// Update the AdamW learning rate at runtime (e.g. from a LR scheduler).
     #[inline]
@@ -1862,7 +2165,13 @@ impl StaticGPT2 {
     pub fn set_pos_emb(&mut self, data: &[f32]) -> Result<()> { self.pos_emb.upload(data) }
     pub fn set_ln_f_gamma(&mut self, data: &[f32]) -> Result<()> { self.ln_f_gamma.upload(data) }
     pub fn set_ln_f_beta(&mut self, data: &[f32]) -> Result<()> { self.ln_f_beta.upload(data) }
-    pub fn set_lm_head(&mut self, data: &[f32]) -> Result<()> { self.lm_head.upload(data) }
+    pub fn set_lm_head(&mut self, data: &[f32]) -> Result<()> {
+        self.lm_head.upload(data)?;
+        if let Some(ref mut shadow) = self.lm_head_bf16 {
+            self.lm_head.cast_to_bf16(shadow)?;
+        }
+        Ok(())
+    }
 
     pub fn set_layer_ln1_gamma(&mut self, l: usize, data: &[f32]) -> Result<()> {
         self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.ln1_gamma.upload(data)
@@ -1871,16 +2180,36 @@ impl StaticGPT2 {
         self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.ln1_beta.upload(data)
     }
     pub fn set_layer_wq(&mut self, l: usize, data: &[f32]) -> Result<()> {
-        self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.wq.upload(data)
+        let lw = self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?;
+        lw.wq.upload(data)?;
+        if let Some(ref mut shadows) = self.layers_bf16 {
+            lw.wq.cast_to_bf16(&mut shadows[l].wq)?;
+        }
+        Ok(())
     }
     pub fn set_layer_wk(&mut self, l: usize, data: &[f32]) -> Result<()> {
-        self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.wk.upload(data)
+        let lw = self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?;
+        lw.wk.upload(data)?;
+        if let Some(ref mut shadows) = self.layers_bf16 {
+            lw.wk.cast_to_bf16(&mut shadows[l].wk)?;
+        }
+        Ok(())
     }
     pub fn set_layer_wv(&mut self, l: usize, data: &[f32]) -> Result<()> {
-        self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.wv.upload(data)
+        let lw = self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?;
+        lw.wv.upload(data)?;
+        if let Some(ref mut shadows) = self.layers_bf16 {
+            lw.wv.cast_to_bf16(&mut shadows[l].wv)?;
+        }
+        Ok(())
     }
     pub fn set_layer_wo(&mut self, l: usize, data: &[f32]) -> Result<()> {
-        self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.wo.upload(data)
+        let lw = self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?;
+        lw.wo.upload(data)?;
+        if let Some(ref mut shadows) = self.layers_bf16 {
+            lw.wo.cast_to_bf16(&mut shadows[l].wo)?;
+        }
+        Ok(())
     }
     pub fn set_layer_bq(&mut self, l: usize, data: &[f32]) -> Result<()> {
         self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.bq.upload(data)
@@ -1901,13 +2230,23 @@ impl StaticGPT2 {
         self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.ln2_beta.upload(data)
     }
     pub fn set_layer_w1(&mut self, l: usize, data: &[f32]) -> Result<()> {
-        self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.w1.upload(data)
+        let lw = self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?;
+        lw.w1.upload(data)?;
+        if let Some(ref mut shadows) = self.layers_bf16 {
+            lw.w1.cast_to_bf16(&mut shadows[l].w1)?;
+        }
+        Ok(())
     }
     pub fn set_layer_b1(&mut self, l: usize, data: &[f32]) -> Result<()> {
         self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.b1.upload(data)
     }
     pub fn set_layer_w2(&mut self, l: usize, data: &[f32]) -> Result<()> {
-        self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.w2.upload(data)
+        let lw = self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?;
+        lw.w2.upload(data)?;
+        if let Some(ref mut shadows) = self.layers_bf16 {
+            lw.w2.cast_to_bf16(&mut shadows[l].w2)?;
+        }
+        Ok(())
     }
     pub fn set_layer_b2(&mut self, l: usize, data: &[f32]) -> Result<()> {
         self.layers.get_mut(l).ok_or_else(|| anyhow!("Layer index {l} out of bounds"))?.b2.upload(data)
@@ -2110,6 +2449,9 @@ impl StaticGPT2 {
         r.read_exact(&mut f32_buf)?; self.wd = f32::from_le_bytes(f32_buf);
         // Invalidate any captured CUDA graph — the weights have changed
         self.graph_exec = None;
+        if self.use_bf16 {
+            self.sync_bf16_shadows()?;
+        }
         Ok(())
     }
 
@@ -2180,7 +2522,7 @@ impl StaticGPT2 {
 
         for l in 0..self.n_layers {
             let lw = &self.layers[l];
-            let la = &mut self.layer_acts[l];
+            let la = &mut self.layer_act;
             let label_ln1 = format!("L{l} layernorm1");
             let label_q = format!("L{l} Q proj linear");
             let label_k = format!("L{l} K proj linear");
@@ -2381,8 +2723,9 @@ impl StaticGPT2 {
         for l in (0..self.n_layers).rev() {
             let label = format!("L{l} block backward (all)");
             let t = Instant::now();
+            self.forward_layer(l, false)?;
             let lw = &self.layers[l];
-            let la = &self.layer_acts[l];
+            let la = &self.layer_act;
             let lg = &mut self.layer_grads[l];
             let scratch = &mut self.bwd_scratch;
 
@@ -2425,13 +2768,15 @@ impl StaticGPT2 {
                 &mut lg.d_wo,
                 Some(&mut lg.d_bo),
             )?;
-            self.attn_contexts[l].backward_device_into(
+            self.attn_contexts[l].backward_flash_device_into(
                 &la.q,
                 &la.k,
                 &la.v,
+                &la.attn_out,
                 &scratch.d_attn_out,
                 scale,
                 true,
+                self.use_bf16,
                 &mut scratch.d_q,
                 &mut scratch.d_k,
                 &mut scratch.d_v,
@@ -2962,6 +3307,13 @@ impl StaticGPT2 {
         Ok(())
     }
 
+    pub fn set_bf16(&mut self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+    pub fn is_bf16(&self) -> bool {
+        false
+    }
+
     pub fn set_lr(&mut self, lr: f32) {
         self.lr = lr;
     }
@@ -3260,5 +3612,36 @@ mod tests {
 
         model.set_max_grad_norm(Some(1.0));
         assert_eq!(model.max_grad_norm(), Some(1.0));
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn test_static_gpt2_bf16_training_converges() {
+        let vocab_size = 64;
+        let d_model = 128;
+        let n_heads = 2;
+        let n_layers = 2;
+        let d_ff = 512;
+        let seq_len = 64;
+        let mut model =
+            StaticGPT2::new(vocab_size, d_model, n_heads, n_layers, d_ff, seq_len, 3e-3).unwrap();
+        model.set_bf16(true).unwrap();
+        assert!(model.is_bf16());
+
+        let inputs: Vec<usize> = (0..seq_len).map(|i| i % vocab_size).collect();
+        let targets: Vec<usize> = (1..=seq_len).map(|i| i % vocab_size).collect();
+
+        let mut losses = Vec::with_capacity(15);
+        for _ in 0..15 {
+            let loss = model.step(&inputs, &targets).unwrap();
+            assert!(loss.is_finite(), "BF16 training produced non-finite loss: {loss}");
+            losses.push(loss);
+        }
+        let initial = losses[0];
+        let final_loss = *losses.last().unwrap();
+        assert!(
+            final_loss < initial * 0.5,
+            "BF16 loss did not converge enough: initial={initial}, final={final_loss}"
+        );
     }
 }

@@ -32,29 +32,103 @@ pub struct JointInterHyperEdge {
     pub prob: f64,
 }
 
-/// Precomputed subset entry for exact inter-round diagonal hook contraction.
-#[derive(Clone, Copy, Debug)]
-struct HookSubset {
-    bm_cur: u8,
-    bm_next: u8,
-    flip: usize,
-    prob: f64,
-}
-
 /// Exact 256-state Joint X+Z Tensor-Network MPS Partition-Function Decoder.
+///
+/// Uses **exact zero-truncation `256 × 256 × 2` inter-round transfer matrices**
+/// compressed to sparse transitions per `delta_cur` so ALL time-like measurement
+/// channels AND ALL inter-round diagonal/cross-sector CZ & Pauli-Y hooks are
+/// contracted identically (zero `truncate(7)` approximation error).
 #[derive(Clone, Debug)]
 pub struct JointXZMpsDecoder {
     pub rounds: usize,
     /// `intra[r]` = intra-round edges & degree-3/4 Pauli-Y hyperedges for `r in 0..=rounds`.
     pub intra: Vec<Vec<JointIntraHyperEdge>>,
-    /// Precomputed 256-entry probability table for the 8 time-like edges at each transition `r -> r+1`.
-    /// For `r == 0` (where dual stabilizers are not yet active), dual bits `4..8` have `p = 0`.
-    time_prob_tables: Vec<[f64; 256]>,
-    /// Precomputed active diagonal-hook subsets for each transition `r -> r+1`.
-    hook_subsets: Vec<Vec<HookSubset>>,
+    /// Sparse inter-round transition tables indexed by `[r][delta_cur]` ->
+    /// `Vec<(next_state, p_flip0, p_flip1)>`.
+    trans_tables: Vec<Vec<Vec<(u8, f64, f64)>>>,
     /// Bitmask of which of the 8 stabilizers are actually measured at round `r`
     /// (`0x0F` at `r = 0` and `r = rounds`; `0xFF` at interior rounds `1..rounds`).
     measured_mask: Vec<u8>,
+}
+
+/// Convolve one binary inter-round edge `(bc, bn, fl, p)` into a dense `256 × 256 × 2`
+/// distribution table indexed by `((a << 8) | b) << 1 | f`.
+#[inline]
+fn convolve_trans_edge(
+    src: &[f64],
+    dst: &mut [f64],
+    bc: usize,
+    bn: usize,
+    fl: usize,
+    p: f64,
+) {
+    let q = 1.0 - p;
+    let delta_mask = ((bc << 8) | bn) << 1 | fl;
+    for a in 0..256usize {
+        let a_base = a << 9;
+        for b in 0..256usize {
+            let idx0 = a_base | (b << 1);
+            let x0 = idx0 ^ delta_mask;
+            dst[idx0] = q * src[idx0] + p * src[x0];
+            dst[idx0 | 1] = q * src[idx0 | 1] + p * src[x0 ^ 1];
+        }
+    }
+}
+
+/// Build an exact sparse inter-round transition table for one round `r`.
+fn build_exact_trans_table(
+    tp: &[f64; 8],
+    hooks: &[JointInterHyperEdge],
+    cur: &mut Vec<f64>,
+    nxt: &mut Vec<f64>,
+) -> Vec<Vec<(u8, f64, f64)>> {
+    const N: usize = 256 * 256 * 2;
+    cur.fill(0.0);
+    cur[0] = 1.0;
+
+    // 1. Convolve all 8 time-like measurement channels (bm_cur == bm_next == 1 << b, flip = false)
+    for b in 0..8usize {
+        let p = tp[b].clamp(0.0, 0.49);
+        if p > 1e-9 {
+            let bit = 1usize << b;
+            convolve_trans_edge(cur, nxt, bit, bit, 0, p);
+            std::mem::swap(cur, nxt);
+        }
+    }
+
+    // 2. Convolve ALL inter-round diagonal / cross-sector hooks (ZERO truncation!)
+    for h in hooks {
+        let p = h.prob.clamp(0.0, 0.49);
+        if p > 1e-9 {
+            convolve_trans_edge(
+                cur,
+                nxt,
+                h.bm_cur as usize,
+                h.bm_next as usize,
+                h.flip as usize,
+                p,
+            );
+            std::mem::swap(cur, nxt);
+        }
+    }
+    let _ = N;
+
+    // 3. Compress each `delta_cur in 0..256` into sparse `(next_state, p0, p1)` entries
+    let mut table: Vec<Vec<(u8, f64, f64)>> = Vec::with_capacity(256);
+    for a in 0..256usize {
+        let a_base = a << 9;
+        let mut row: Vec<(u8, f64, f64)> = Vec::new();
+        for b in 0..256usize {
+            let idx = a_base | (b << 1);
+            let p0 = cur[idx];
+            let p1 = cur[idx | 1];
+            if p0 + p1 > 1e-12 {
+                row.push((b as u8, p0, p1));
+            }
+        }
+        table.push(row);
+    }
+    table
 }
 
 impl JointXZMpsDecoder {
@@ -63,8 +137,8 @@ impl JointXZMpsDecoder {
     /// - `intra`: length `rounds + 1`
     /// - `time_probs`: length `rounds`, each `[f64; 8]` giving measurement-error probs
     ///   for `P0..P3` (`0..4`) and `D0..D3` (`4..8`) between round `r` and `r+1`
-    /// - `hooks`: length `rounds`, diagonal / cross-sector inter-slice hyperedges
-    ///   between round `r` and `r+1` (capped to top 8 by probability for fast exact subset sum)
+    /// - `hooks`: length `rounds`, ALL diagonal / cross-sector inter-slice hyperedges
+    ///   between round `r` and `r+1` (contracted with **zero truncation**)
     /// - `measured_mask`: length `rounds + 1` (`0x0F` if only primary measured, `0xFF` if both)
     pub fn new(
         rounds: usize,
@@ -73,72 +147,49 @@ impl JointXZMpsDecoder {
         hooks: Vec<Vec<JointInterHyperEdge>>,
         measured_mask: Vec<u8>,
     ) -> Self {
+        use std::collections::HashMap;
         assert_eq!(intra.len(), rounds + 1);
         assert_eq!(time_probs.len(), rounds);
         assert_eq!(hooks.len(), rounds);
         assert_eq!(measured_mask.len(), rounds + 1);
 
-        let mut time_prob_tables = Vec::with_capacity(rounds);
-        let mut hook_subsets = Vec::with_capacity(rounds);
+        let mut trans_tables: Vec<Vec<Vec<(u8, f64, f64)>>> = Vec::with_capacity(rounds);
+        // Cache identical `(time_probs[r], hooks[r])` transition tables across interior rounds
+        let mut cache: HashMap<Vec<u64>, Vec<Vec<(u8, f64, f64)>>> = HashMap::new();
+        let mut cur = vec![0.0f64; 256 * 256 * 2];
+        let mut nxt = vec![0.0f64; 256 * 256 * 2];
 
         for r in 0..rounds {
-            // Precompute exact 256-entry product table for the 8 time-like edges at round r
-            let tp = time_probs[r];
-            let mut tbl = [0.0f64; 256];
-            for mask in 0..256usize {
-                let mut pr = 1.0f64;
-                for b in 0..8 {
-                    let p = tp[b].clamp(0.0, 0.49);
-                    if ((mask >> b) & 1) != 0 {
-                        pr *= p;
-                    } else {
-                        pr *= 1.0 - p;
-                    }
-                }
-                tbl[mask] = pr;
+            // Canonicalize key so identical interior transitions reuse the precomputed table
+            let mut key: Vec<u64> = Vec::with_capacity(8 + hooks[r].len() * 2);
+            for &p in &time_probs[r] {
+                key.push(p.clamp(0.0, 0.49).to_bits());
             }
-            time_prob_tables.push(tbl);
-
-            // Keep up to 7 strongest hooks per transition for fast exact subset enumeration
-            let mut hs = hooks[r].clone();
-            hs.sort_by(|a, b| b.prob.total_cmp(&a.prob));
-            hs.truncate(7);
-
-            let k = hs.len();
-            let mut subsets = Vec::with_capacity(1 << k);
-            for cfg in 0..(1usize << k) {
-                let mut pr = 1.0f64;
-                let mut b_cur = 0u8;
-                let mut b_next = 0u8;
-                let mut fl = 0usize;
-                for i in 0..k {
-                    let p = hs[i].prob.clamp(0.0, 0.49);
-                    if ((cfg >> i) & 1) != 0 {
-                        pr *= p;
-                        b_cur ^= hs[i].bm_cur;
-                        b_next ^= hs[i].bm_next;
-                        fl ^= hs[i].flip as usize;
-                    } else {
-                        pr *= 1.0 - p;
-                    }
-                }
-                if pr > 1e-7 {
-                    subsets.push(HookSubset {
-                        bm_cur: b_cur,
-                        bm_next: b_next,
-                        flip: fl,
-                        prob: pr,
-                    });
-                }
+            let mut sorted_hooks: Vec<(u8, u8, u8, u64)> = hooks[r]
+                .iter()
+                .filter(|h| h.prob > 1e-9)
+                .map(|h| (h.bm_cur, h.bm_next, h.flip as u8, h.prob.clamp(0.0, 0.49).to_bits()))
+                .collect();
+            sorted_hooks.sort_unstable();
+            for (bc, bn, fl, pb) in sorted_hooks {
+                key.push(((bc as u64) << 16) | ((bn as u64) << 8) | (fl as u64));
+                key.push(pb);
             }
-            hook_subsets.push(subsets);
+
+            let table = if let Some(cached) = cache.get(&key) {
+                cached.clone()
+            } else {
+                let built = build_exact_trans_table(&time_probs[r], &hooks[r], &mut cur, &mut nxt);
+                cache.insert(key, built.clone());
+                built
+            };
+            trans_tables.push(table);
         }
 
         Self {
             rounds,
             intra,
-            time_prob_tables,
-            hook_subsets,
+            trans_tables,
             measured_mask,
         }
     }
@@ -173,64 +224,55 @@ impl JointXZMpsDecoder {
                 break;
             }
 
-            // 2. Contract 8 time-like edges + exact diagonal CZ/Y hook subsets & project onto round-r syndrome
-            let obs_r = ((p_masks[r] & 0x0F) | ((d_masks[r] & 0x0F) << 4)) & self.measured_mask[r];
-            let unmeas = !self.measured_mask[r];
-            let time_tbl = &self.time_prob_tables[r];
-            let subsets = &self.hook_subsets[r];
+            // 2. Contract ALL time-like + diagonal/cross-sector inter-round edges exactly
+            //    via precomputed sparse `256 -> Vec<(next_state, p0, p1)>` transition tables!
+            let mask_r = self.measured_mask[r];
+            let obs_r = ((p_masks[r] & 0x0F) | ((d_masks[r] & 0x0F) << 4)) & mask_r;
+            let trans_r = &self.trans_tables[r];
 
             next_dp.fill(0.0);
 
-            if unmeas == 0 {
+            if mask_r == 0xFF {
                 // Fast path (interior rounds 1..rounds): all 8 stabilizers are measured!
-                for hs in subsets {
-                    let h_cur = hs.bm_cur;
-                    let h_next = hs.bm_next;
-                    let h_fl = hs.flip;
-                    let ph = hs.prob;
-                    let obs_xor_hcur = obs_r ^ h_cur;
-
-                    for cm in 0..256usize {
-                        let v0 = dp[cm << 1];
-                        let v1 = dp[(cm << 1) | 1];
-                        if v0 == 0.0 && v1 == 0.0 {
-                            continue;
-                        }
-                        let t_mask = (cm as u8) ^ obs_xor_hcur;
-                        let w = ph * time_tbl[t_mask as usize];
-                        if w == 0.0 {
-                            continue;
-                        }
-                        let nm = (t_mask ^ h_next) as usize;
-                        let dst = nm << 1;
-                        next_dp[dst | h_fl] += v0 * w;
-                        next_dp[dst | (1 ^ h_fl)] += v1 * w;
+                for cm in 0..256usize {
+                    let v0 = dp[cm << 1];
+                    let v1 = dp[(cm << 1) | 1];
+                    if v0 == 0.0 && v1 == 0.0 {
+                        continue;
+                    }
+                    let delta = (cm as u8) ^ obs_r;
+                    for &(nm, p0, p1) in &trans_r[delta as usize] {
+                        let dst = (nm as usize) << 1;
+                        next_dp[dst] += v0 * p0 + v1 * p1;
+                        next_dp[dst | 1] += v0 * p1 + v1 * p0;
                     }
                 }
             } else {
-                // Boundary round (r = 0): dual bits `4..8` are unmeasured (marginalized/zeroed)
-                for hs in subsets {
-                    let h_cur = hs.bm_cur;
-                    let h_next = hs.bm_next;
-                    let h_fl = hs.flip;
-                    let ph = hs.prob;
-
-                    for cm in 0..256usize {
-                        let v0 = dp[cm << 1];
-                        let v1 = dp[(cm << 1) | 1];
-                        if v0 == 0.0 && v1 == 0.0 {
-                            continue;
+                // Boundary round (e.g. r = 0): marginalize over unmeasured syndrome bits
+                let unmeas = !mask_r;
+                for cm in 0..256usize {
+                    let v0 = dp[cm << 1];
+                    let v1 = dp[(cm << 1) | 1];
+                    if v0 == 0.0 && v1 == 0.0 {
+                        continue;
+                    }
+                    let base_delta = ((cm as u8) ^ obs_r) & mask_r;
+                    // Iterate over all submasks of `unmeas` (at most 16 for dual-unmeasured r=0)
+                    let mut extra = unmeas;
+                    loop {
+                        let delta = base_delta | extra;
+                        let row = &trans_r[delta as usize];
+                        if !row.is_empty() {
+                            for &(nm, p0, p1) in row {
+                                let dst = (nm as usize) << 1;
+                                next_dp[dst] += v0 * p0 + v1 * p1;
+                                next_dp[dst | 1] += v0 * p1 + v1 * p0;
+                            }
                         }
-                        // Only measured bits constrain t_mask; unmeasured bits have t_mask=0
-                        let t_mask = ((cm as u8) ^ obs_r ^ h_cur) & self.measured_mask[r];
-                        let w = ph * time_tbl[t_mask as usize];
-                        if w == 0.0 {
-                            continue;
+                        if extra == 0 {
+                            break;
                         }
-                        let nm = (t_mask ^ h_next) as usize;
-                        let dst = nm << 1;
-                        next_dp[dst | h_fl] += v0 * w;
-                        next_dp[dst | (1 ^ h_fl)] += v1 * w;
+                        extra = (extra - 1) & unmeas;
                     }
                 }
             }
@@ -265,6 +307,138 @@ impl JointXZMpsDecoder {
             }
         }
         ((z1.max(1e-300) / z0.max(1e-300)).ln() as f32).clamp(-25.0, 25.0)
+    }
+
+    /// Construct an exact 256-state `JointXZMpsDecoder` directly from any compiled `d = 3`
+    /// (`n_prim == 4`) `CompiledCircuitDem` and calibrated hyperedge probability vector `probs`.
+    ///
+    /// Returns `(decoder, det_to_round_bit)` where `det_to_round_bit[d] = (r, bit_0_to_7)`.
+    pub fn from_compiled_dem(
+        dem: &crate::quantum::stim_dem::CompiledCircuitDem,
+        probs: &[f64],
+    ) -> anyhow::Result<(Self, Vec<(usize, usize)>)> {
+        use std::collections::HashMap;
+        if dem.n_prim != 4 || dem.distance != 3 {
+            anyhow::bail!(
+                "JointXZMpsDecoder requires d=3 (n_prim=4), got d={} (n_prim={})",
+                dem.distance,
+                dem.n_prim
+            );
+        }
+        let rounds = dem.rounds;
+        let mut prim_xy: Vec<(i32, i32)> = Vec::new();
+        let mut dual_xy: Vec<(i32, i32)> = Vec::new();
+        for d in 0..dem.num_detectors {
+            let (x, y, _) = dem.det_coords[d];
+            if dem.is_primary_det[d] {
+                if !prim_xy.contains(&(x, y)) {
+                    prim_xy.push((x, y));
+                }
+            } else if !dual_xy.contains(&(x, y)) {
+                dual_xy.push((x, y));
+            }
+        }
+        prim_xy.sort();
+        dual_xy.sort();
+        if prim_xy.len() != 4 || dual_xy.len() != 4 {
+            anyhow::bail!(
+                "JointXZMpsDecoder expected 4 primary & 4 dual stabilizer coords, got {} & {}",
+                prim_xy.len(),
+                dual_xy.len()
+            );
+        }
+        let mut xy_to_bit: HashMap<(i32, i32), usize> = HashMap::new();
+        for (i, &xy) in prim_xy.iter().enumerate() {
+            xy_to_bit.insert(xy, i);
+        }
+        for (i, &xy) in dual_xy.iter().enumerate() {
+            xy_to_bit.insert(xy, 4 + i);
+        }
+
+        let mut det_to_round_bit = vec![(0usize, 0usize); dem.num_detectors];
+        let mut measured_mask = vec![0u8; rounds + 1];
+        for d in 0..dem.num_detectors {
+            let (x, y, r) = dem.det_coords[d];
+            let ru = (r.max(0) as usize).min(rounds);
+            let bit = *xy_to_bit
+                .get(&(x, y))
+                .ok_or_else(|| anyhow::anyhow!("unmapped detector coord ({x}, {y})"))?;
+            det_to_round_bit[d] = (ru, bit);
+            measured_mask[ru] |= 1u8 << bit;
+        }
+
+        let mut intra: Vec<Vec<JointIntraHyperEdge>> = vec![Vec::new(); rounds + 1];
+        let mut time_probs: Vec<[f64; 8]> = vec![[0.0; 8]; rounds];
+        let mut hooks: Vec<Vec<JointInterHyperEdge>> = vec![Vec::new(); rounds];
+
+        let xor_p = |a: f64, b: f64| a * (1.0 - b) + b * (1.0 - a);
+        for (v, he) in dem.hyperedges.iter().enumerate() {
+            let p = probs.get(v).copied().unwrap_or(he.prior_prob).clamp(0.0, 0.45);
+            if p <= 1e-8 || he.detectors.is_empty() {
+                continue;
+            }
+            let mut r_min = usize::MAX;
+            let mut r_max = 0usize;
+            for &d in &he.detectors {
+                let r = det_to_round_bit[d].0;
+                r_min = r_min.min(r);
+                r_max = r_max.max(r);
+            }
+            let span = r_max - r_min;
+            if span == 0 {
+                let mut bm = 0u8;
+                for &d in &he.detectors {
+                    bm |= 1u8 << det_to_round_bit[d].1;
+                }
+                intra[r_min].push(JointIntraHyperEdge {
+                    bm,
+                    flip: he.flips_logical,
+                    prob: p,
+                });
+            } else if span == 1 && r_min < rounds {
+                let mut bm_cur = 0u8;
+                let mut bm_next = 0u8;
+                for &d in &he.detectors {
+                    let (r, b) = det_to_round_bit[d];
+                    if r == r_min {
+                        bm_cur |= 1u8 << b;
+                    } else {
+                        bm_next |= 1u8 << b;
+                    }
+                }
+                if bm_cur == bm_next && bm_cur.count_ones() == 1 && !he.flips_logical {
+                    let bit = bm_cur.trailing_zeros() as usize;
+                    time_probs[r_min][bit] = xor_p(time_probs[r_min][bit], p);
+                } else {
+                    hooks[r_min].push(JointInterHyperEdge {
+                        bm_cur,
+                        bm_next,
+                        flip: he.flips_logical,
+                        prob: p,
+                    });
+                }
+            }
+        }
+
+        let decoder = Self::new(rounds, intra, time_probs, hooks, measured_mask);
+        Ok((decoder, det_to_round_bit))
+    }
+
+    /// Decode an unpacked full-circuit boolean syndrome vector directly into exact LLR `ln(Z1/Z0)`.
+    pub fn decode_syndrome_llr(&self, det_to_round_bit: &[(usize, usize)], syn: &[bool]) -> f32 {
+        let mut p_masks = vec![0u8; self.rounds + 1];
+        let mut d_masks = vec![0u8; self.rounds + 1];
+        for (d, &on) in syn.iter().enumerate() {
+            if on {
+                let (r, b) = det_to_round_bit[d];
+                if b < 4 {
+                    p_masks[r] |= 1u8 << b;
+                } else {
+                    d_masks[r] |= 1u8 << (b - 4);
+                }
+            }
+        }
+        self.decode_llr(&p_masks, &d_masks)
     }
 }
 
@@ -860,5 +1034,97 @@ mod tests {
             (exact_llr - mps_llr).abs() < 1e-5,
             "JointXZMpsDecoder mismatch: exact={exact_llr:.6}, mps={mps_llr:.6}"
         );
+    }
+
+    #[test]
+    fn joint_xz_mps_exact_with_12_inter_round_hooks_no_truncation() {
+        // 12 distinct inter-round diagonal / cross-sector hooks (previously truncated at 7!)
+        let intra0 = vec![
+            JointIntraHyperEdge { bm: 0b0000_0001, flip: true, prob: 0.04 },
+            JointIntraHyperEdge { bm: 0b0000_0010, flip: false, prob: 0.03 },
+        ];
+        let intra1 = vec![
+            JointIntraHyperEdge { bm: 0b0000_0100, flip: true, prob: 0.035 },
+        ];
+        let tp = [0.02, 0.015, 0.01, 0.01, 0.012, 0.018, 0.01, 0.011];
+        let hooks = vec![
+            JointInterHyperEdge { bm_cur: 0b0000_0001, bm_next: 0b0000_0010, flip: false, prob: 0.030 },
+            JointInterHyperEdge { bm_cur: 0b0000_0010, bm_next: 0b0000_0100, flip: false, prob: 0.029 },
+            JointInterHyperEdge { bm_cur: 0b0000_0100, bm_next: 0b0000_1000, flip: true,  prob: 0.028 },
+            JointInterHyperEdge { bm_cur: 0b0000_1000, bm_next: 0b0001_0000, flip: false, prob: 0.027 },
+            JointInterHyperEdge { bm_cur: 0b0001_0000, bm_next: 0b0010_0000, flip: false, prob: 0.026 },
+            JointInterHyperEdge { bm_cur: 0b0010_0000, bm_next: 0b0100_0000, flip: true,  prob: 0.025 },
+            JointInterHyperEdge { bm_cur: 0b0100_0000, bm_next: 0b1000_0000, flip: false, prob: 0.024 },
+            // Hooks 8..12 (all previously dropped by truncate(7)!)
+            JointInterHyperEdge { bm_cur: 0b0000_0011, bm_next: 0b0000_0110, flip: true,  prob: 0.022 },
+            JointInterHyperEdge { bm_cur: 0b0001_0001, bm_next: 0b0010_0010, flip: false, prob: 0.021 },
+            JointInterHyperEdge { bm_cur: 0b0011_0000, bm_next: 0b0000_0011, flip: true,  prob: 0.020 },
+            JointInterHyperEdge { bm_cur: 0b1000_0001, bm_next: 0b0100_0010, flip: false, prob: 0.019 },
+            JointInterHyperEdge { bm_cur: 0b0101_0010, bm_next: 0b1010_0001, flip: true,  prob: 0.018 },
+        ];
+
+        // Exact DP reference over the 12 hooks directly (no compression, no truncation)
+        let mut ref_t = vec![0.0f64; 256 * 256 * 2];
+        ref_t[0] = 1.0;
+        let mut tmp = vec![0.0f64; 256 * 256 * 2];
+        for b in 0..8usize {
+            convolve_trans_edge(&ref_t, &mut tmp, 1 << b, 1 << b, 0, tp[b]);
+            std::mem::swap(&mut ref_t, &mut tmp);
+        }
+        for h in &hooks {
+            convolve_trans_edge(&ref_t, &mut tmp, h.bm_cur as usize, h.bm_next as usize, h.flip as usize, h.prob);
+            std::mem::swap(&mut ref_t, &mut tmp);
+        }
+        // Convolve intra0 & intra1 on ref_t
+        for e in &intra0 {
+            let bc = e.bm as usize;
+            let fl = e.flip as usize;
+            let q = 1.0 - e.prob;
+            let dm = (bc << 9) | fl;
+            for idx in 0..ref_t.len() {
+                tmp[idx] = q * ref_t[idx] + e.prob * ref_t[idx ^ dm];
+            }
+            std::mem::swap(&mut ref_t, &mut tmp);
+        }
+        for e in &intra1 {
+            let bn = e.bm as usize;
+            let fl = e.flip as usize;
+            let q = 1.0 - e.prob;
+            let dm = (bn << 1) | fl;
+            for idx in 0..ref_t.len() {
+                tmp[idx] = q * ref_t[idx] + e.prob * ref_t[idx ^ dm];
+            }
+            std::mem::swap(&mut ref_t, &mut tmp);
+        }
+
+        let mps = JointXZMpsDecoder::new(
+            1,
+            vec![intra0, intra1],
+            vec![tp],
+            vec![hooks],
+            vec![0xFF, 0xFF],
+        );
+
+        // Pick syndromes that explicitly excite hooks 8..12 (previously truncated at 7!)
+        let mut cases = vec![(0u8, 0u8, 0u8, 0u8), (0b0011, 0b0001, 0b0110, 0b0010)];
+        // Fire hook 8 (0b0000_0011 -> 0b0000_0110, fl=true) + hook 10 (0b0011_0000 -> 0b0000_0011, fl=true)
+        let s0_h8_10 = 0b0000_0011u8 ^ 0b0011_0000u8;
+        let s1_h8_10 = 0b0000_0110u8 ^ 0b0000_0011u8;
+        cases.push((s0_h8_10 & 0x0F, s0_h8_10 >> 4, s1_h8_10 & 0x0F, s1_h8_10 >> 4));
+        // Fire hook 12 (0b0101_0010 -> 0b1010_0001, fl=true) alone
+        cases.push((0b0010, 0b0101, 0b0001, 0b1010));
+        for (p0, d0, p1, d1) in cases {
+            let s0 = (p0 | (d0 << 4)) as usize;
+            let s1 = (p1 | (d1 << 4)) as usize;
+            let z0 = ref_t[(s0 << 9) | (s1 << 1)];
+            let z1 = ref_t[(s0 << 9) | (s1 << 1) | 1];
+            assert!(z0 + z1 > 0.0, "test syndrome ({p0},{d0},{p1},{d1}) should be reachable");
+            let exact_llr = (z1.max(1e-300) / z0.max(1e-300)).ln() as f32;
+            let mps_llr = mps.decode_llr(&[p0, p1], &[d0, d1]);
+            assert!(
+                (exact_llr - mps_llr).abs() < 1e-5,
+                "12-hook mismatch for ({p0},{d0},{p1},{d1}): exact={exact_llr:.6}, mps={mps_llr:.6}"
+            );
+        }
     }
 }

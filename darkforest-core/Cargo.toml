@@ -1,14 +1,18 @@
 [package]
 name = "darkforest-core"
-version = "1.0.0"
+version = "1.1.0"
 description = "Deterministic Rust autograd engine for learning the physics of noisy quantum hardware, built on a zero-surprise tensor and CUDA runtime."
 license = "MIT"
 authors = ["Dark Forest contributors"]
-repository = "https://github.com/your-org/darkforest"
+repository = "https://github.com/hallow-mk3/Dark-Forest"
 keywords = ["quantum-computing", "autograd", "rust", "open-quantum-systems", "lindblad"]
 categories = ["science", "simulation"]
 edition = "2021"
 autobins = false
+
+[lib]
+name = "darkforest_core"
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "learn_quantum_hardware"
@@ -61,6 +65,10 @@ path = "src/bin/self_healing_qec.rs"
 [[bin]]
 name = "surface_code_3d_drift"
 path = "src/bin/surface_code_3d_drift.rs"
+
+[[bin]]
+name = "surface_code_self_healing"
+path = "src/bin/surface_code_self_healing.rs"
 
 [[bin]]
 name = "replay_google_willow"
@@ -134,7 +142,6 @@ name = "replay_willow_scaling"
 path = "src/bin/replay_willow_scaling.rs"
 
 [dependencies]
-thiserror  = { workspace = true }
 anyhow     = { workspace = true }
 half       = { workspace = true }
 num-traits = { workspace = true }

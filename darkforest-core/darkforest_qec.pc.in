@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: darkforest-qec
+Description: Dark Forest C99 ABI for production circuit-level Quantum Error Correction
+Version: 1.1.0
+Libs: -L${libdir} -ldarkforest_core
+Cflags: -I${includedir}

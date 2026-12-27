@@ -14,18 +14,21 @@ pub mod blossom_mwpm;
 pub mod bp_mwpm;
 pub mod channel;
 pub mod complex;
+pub mod dem_physics_bridge;
 pub mod distortion;
 pub mod drift_loop;
 pub mod experiment_design;
 pub mod expm;
 pub mod hardware_export;
 pub mod hardware_io;
+pub mod hypergraph_decoder;
 pub mod joint_mps;
 pub mod lindblad;
 pub mod measurement;
 pub mod mitigation;
 pub mod mps_tebd;
 pub mod neural_2q;
+pub mod neural_coset;
 pub mod neural_delta_decoder;
 pub mod neural_quantum;
 pub mod non_markovian;
@@ -36,8 +39,11 @@ pub mod process;
 pub mod pulse;
 pub mod qec;
 pub mod qec_5q_syndrome;
+pub mod qec_ffi;
 pub mod rb;
 pub mod self_healing_qec;
+pub mod stim_dem;
+pub mod streaming_qec;
 pub mod surface_code_3d;
 
 pub use adjoint::{
@@ -51,6 +57,10 @@ pub use channel::{
     amplitude_damping_kraus, apply_kraus, cptp_penalty, depolarizing_kraus, phase_damping_kraus,
 };
 pub use complex::{ComplexValue, WirtingerGrad};
+pub use dem_physics_bridge::{
+    DemPhysicsBridge, InvertedTlsEstimate, QubitHotspot, SurfaceCodeHealAction,
+    SurfaceCodeSelfHealingReport,
+};
 pub use distortion::{exponential_distortion_kernel, fir_filter_pulse};
 pub use drift_loop::{
     drifting_3q_noise_schedule, drifting_error_rate, syndrome_3q, Fast3QubitLUTDecoder,
@@ -68,6 +78,10 @@ pub use hardware_io::{
     synthesize_non_markovian_gate, DiscoveredPhysicsReport, HardwareDataset, ShotRecord,
     Synthesized2QGatePulse, SynthesizedGatePulse,
 };
+pub use hypergraph_decoder::{
+    simulate_gaussian_iq_readout, BpWorkspace, CircuitBeliefMatchingDecoder, DecodeMode,
+    MwpmWorkspace, ProductionQecDecoder, ProjectedPrimEdge, QecTelemetry, QecWeightsCheckpoint,
+};
 pub use joint_mps::{
     JointInterHyperEdge, JointIntraHyperEdge, JointXZModelParams, JointXZMpsDecoder,
 };
@@ -84,6 +98,7 @@ pub use mitigation::{
 };
 pub use mps_tebd::{exp_1q_xz, exp_2q_zz, mps_tebd_loss_and_grad, MpsSite, MpsState, C64};
 pub use neural_2q::{Neural2QCompilerCheckpoint, Neural2QGateCompiler};
+pub use neural_coset::{NeuralCosetRefiner, COSET_FEAT_DIM};
 pub use neural_delta_decoder::{
     QecShotFeatures, QuantumDeltaDecoder, QuantumDeltaGrads, GLOBAL_FEAT_DIM, ROUND_FEAT_DIM,
 };
@@ -131,6 +146,12 @@ pub use self_healing_qec::{
     InhomogeneousNoise5Q, QubitTlsOperators, QubitTlsState, SelfHealingQECSystem,
     SyndromeOnlyPerQubitTracker,
 };
+pub use stim_dem::{
+    compile_dem_from_stim_with_params, compile_si1000_dem_from_stim,
+    generate_rotated_surface_code_stim, try_compile_dem_from_stim_file,
+    try_compile_dem_from_stim_str, CircuitHyperEdge, CircuitNoiseParams, CompiledCircuitDem,
+};
+pub use streaming_qec::{CommitChunk, StreamingConfig, StreamingQecDecoder, StreamingTelemetry};
 pub use surface_code_3d::{
     differentiable_dem_moment_loss, drifting_surface_code_3d_schedule, DemEdge, DemEdgeKind,
     ExactMpsCosetDecoder, FastSurfaceCodeDecoder, MpsInterEdge, MpsIntraEdge, SurfaceCode3DDem,

@@ -75,10 +75,17 @@ Real superconducting qubits couple to unobserved microscopic **Two-Level System 
   - **`q10_7/Z/r30` (`45k` shots)**: **`16.15%` LER** (`99.4 µs/shot`) — beats Static MWPM (`22.32%`) and Google `Correlated Matching (SI1000: 16.55%)` by `-0.40%` abs LER.
   - **`q6_7/X/r30` (`45k` shots)**: **`26.92%` LER** (`110.7 µs/shot`) — beats Static MWPM (`33.14%`), Google `Correlated Matching (SI1000: 27.71%)`, and Google `Harmony (SI1000: 27.24%)`.
   - **`q10_7/X/r10` (`45k` shots)**: **`5.71%` LER** (`27.3 µs/shot`) — beats Static MWPM (`9.06%`) and ties Google `Correlated Matching (SI1000: 5.67%)`.
-- **Scalable `d = 3 → d = 5 → d = 7` Exponential Error Suppression on Real Google 105Q Willow (`replay_willow_scaling`)**: Pure-Rust, zero-dependency **Exact Edmonds Weighted Blossom MWPM** (`blossom_mwpm.rs`) + universal `circuit_ideal.stim` auto-parser + online syndrome-only 3D directional CZ-hook discovery (`(+2, +2)` plaquette hooks) + $O(m^2)$ cross-sector Pauli-Y reweighting across **`135,000` held-out `R = 30` Willow shots** (zero device prior, zero logical labels):
-  - **`d = 3` (`9` data qubits, `240` detectors)**: `20.78%` (`6.4 µs/shot`, per-round $\epsilon_3 = 0.887\%$; `18.44%` with Exact 1D-MPS)
-  - **`d = 5` (`25` data qubits, `720` detectors)**: **`15.58%`** (`25.4 µs/shot`, $\epsilon_5 = 0.618\%$, **$\Lambda = 1.43\times$** suppression, `-7.53%` vs Static MWPM `z = +34.6`)
-  - **`d = 7` (`49` data qubits, `1,440` detectors)**: **`11.02%`** (`108.2 µs/shot`, $\epsilon_7 = 0.413\%$, **$\Lambda = 1.50\times$** suppression, `-8.34%` vs Static MWPM `z = +41.2`)
+- **Production Circuit-Level QEC Decoder on Real Google 105Q Willow Hardware (`replay_willow_scaling`, `stim_dem`, `hypergraph_decoder`, `joint_mps`, `streaming_qec`, `qec_ffi`, `qec_bp.cu`)**: Full Stim circuit compiler (`REPEAT`, `SHIFT_COORDS`, full Clifford set, embedded noise channels, Willow/SI1000 gate-timing priors, JSON checkpoints) + zero-allocation flat-CSR Forward-Backward Fractional Sum-Product BP (CPU & RTX 5070 `sm_120` CUDA batched kernel) + recency-window causal GPU BP-EM calibration (`prim_msg_weight = 1.0`, zero logical labels) + **Exact Zero-Truncation `256×256×2` Transfer-Matrix Joint X+Z MPS** (`d=3`) + **Exact Joint X+Z Free-Energy Conditioned Dual-MWPM Ensemble** (`d >= 5`, capturing cross-sector Pauli-Y Bayes factors & entropic degeneracy) + Soft Analog IQ readout + overlapping sliding-window `StreamingQecDecoder` + C99 FFI ABI (`include/darkforest_qec.h`) + Python SDK (`CircuitDem`, `QecDecoder`, `StreamingQecDecoder`) + CLI (`qec-compile`, `qec-calibrate`, `qec-decode`, `qec-bench`). Across **`270,000` held-out real Willow shots** (`recency=2`, strictly causal, **0 real hardware labels, 0 offline RL tuning, 0 neural training**):
+  - **`mode=max` (`Exact Zero-Truncation Joint-XZ MPS` for `d=3`, `Exact Joint-XZ Free-Energy Ensemble` for `d >= 5`)** — **6/6 significant wins vs SI1000, Corr-RL & Harmony SI1000; 6/6 ahead (4 sig. wins) vs Harmony RL; 0 losses (2 sig. wins + 4 statistical ties, ahead on 3/6) vs Google Libra Tensor/NN**:
+    - **`d = 3` (`q10_7/X/r30`, 45k shots)**: **`16.65%`** (`62.7 µs/shot`) — **beats ALL 5 Google decoders**, vs Libra NN (`18.50%`: **`-1.85%`**, $p = 2.54 \times 10^{-33}$).
+    - **`d = 3` (`q10_7/Z/r30`, 45k shots)**: **`13.98%`** (`62.5 µs/shot`) — **beats ALL 5 Google decoders**, vs Libra NN (`14.42%`: **`-0.44%`**, $p = 8.46 \times 10^{-4}$).
+    - **`d = 3` (`q10_7/X/r10`, 45k shots)**: **`4.94%`** (`16.2 µs/shot`) — beats SI1000, Corr-RL, Harmony SI1000; ties Harmony RL (`5.01%`) & **Libra NN (`4.94%`, `+0.01%`, $p = 0.921$)**.
+    - **`d = 3` (`q6_7/X/r30`, 45k shots)**: **`24.43%`** (`63.2 µs/shot`) — beats SI1000, Corr-RL, Harmony SI1000; ties Harmony RL (`24.85%`) & **Libra NN (`24.37%`, `+0.06%`, $p = 0.741$)**.
+    - **`d = 5` (`q6_7/X/r30`, 45k shots)**: **`9.18%`** (`821.8 µs/shot`, $\epsilon_5 = 0.337\%$, **$\Lambda_{3\to 5} = 1.99\times$**) — beats SI1000 (`11.36%`, `-2.17%`), Corr-RL (`10.66%`, `-1.48%`), Harmony SI1000 (`10.29%`, `-1.10%`), Harmony RL (`9.60%`, `-0.42%`, $p = 2.96 \times 10^{-4}$); **ahead / tie vs Libra NN (`9.31%`, `-0.13%`, $p = 0.264$)**.
+    - **`d = 7` (`q6_7/X/r30`, 45k shots)**: **`5.43%`** (`3.08 ms/shot`, $\epsilon_7 = 0.191\%$, **$\Lambda_{5\to 7} = 1.76\times$**) — beats SI1000 (`6.95%`, `-1.52%`, $p = 5.07 \times 10^{-43}$), Corr-RL (`6.73%`, `-1.30%`, $p = 4.63 \times 10^{-35}$), Harmony SI1000 (`6.07%`, `-0.64%`, $p = 2.06 \times 10^{-10}$), Harmony RL (`5.82%`, `-0.39%`, $p = 4.96 \times 10^{-5}$); **statistical tie vs Libra NN (`5.29%`, `+0.14%`, $p = 0.135$)**.
+  - **`mode=realtime` (fast CSR BP + GPU BP-EM `em_iters=3` + bounded Free-Energy MWPM `K=1`)**: `d=3` `17.41%` (`49.0 µs`), `r10` `5.14%` (**`10.8 µs/shot` = `1.08 µs/round`**), `Z_r30` `14.65%` (`46.7 µs`), `q6_7` `24.80%` (`50.1 µs`), `d=5` `9.37%` (`227.1 µs`, ties Libra `9.31%`), `d=7` `5.69%` (`635.8 µs`, ties Harmony RL `5.82%`).
+  - **Persistent GPU `CudaQecContext` Batched BP (RTX 5070 `sm_120`, `batch=512 × 20`)**: Willow `d=3` **`14.79 µs/shot`** (`67.6 shots/ms`), `d=5` **`101.14 µs/shot`** (`9.9 shots/ms`), `d=7` **`242.09 µs/shot`** (`4.1 shots/ms`).
+  - **Simulated Rotated Surface Code Scaling (`p_data = 0.004`, `MPP` rounds)**: `d=3` (`0.4 µs`), `d=5` (`1.0 µs`), `d=7` (`3.2 µs`), `d=9` (`9.4 µs`, 81 data q), `d=11` (`14.7 µs`, 121 data q).
 - **Calibration-Free 3D Space-Time Rotated Surface Code (`surface_code_3d_drift`)**: Scales to `d = 3` rotated surface code (9 data + 4 Z-stabilizers × 3 noisy rounds = 16 space-time detectors, 57 DEM edges: space-like data, time-like measurement, and diagonal hook errors) via exact **`O(|E|)` analytical detector-correlation autograd** (no $2^n$ blowup) + **`274 ns/shot` exact 3D MWPM**, cutting logical error rate from **`24.25%` → `16.03%`** (Oracle: `14.56%`) with zero calibration shots.
 - **AWG / FPGA Hardware Control-Plane & Real QPU Log Loader (`hardware_export`)**: Compiles `(u_x, u_y, u_z)` pulses to 14/16-bit IQ-modulated, cryogenic-pre-distorted DAC waveforms with native **QICK/RFSoC**, **Quantum Machines OPX/QUA**, **Qiskit OpenPulse**, and interleaved `[i16]` DMA exports, plus Stim/Google `.01`/`.b8`/JSON syndrome stream loaders.
 - **Differentiable 10–50+ Qubit Open-Quantum-System MPS / TEBD Solver (`bench_mps_tebd_50q`)**: Breaks the dense `64×64` (6-qubit) exponential wall with canonical `f64` complex Matrix Product States + Jacobi SVD + 2nd-order Trotter-Suzuki TEBD + local $T_1 / T_\phi$ quantum-trajectory noise (`1e-10` exact dense parity on 6Q). Evolves a **50-qubit interacting chain (`2^50 ≈ 1.12 × 10^15` Hilbert space)** in **`90.6 KB` RAM** and **`26.27 ms`** (`trunc_err = 1.56e-9`), and optimizes 20-qubit coupled control pulses (`ZZ = 0.25`) to **`563,506×` lower MSE** (`3.344 → 0.000006`) in **`0.54 s`**.
@@ -143,6 +150,77 @@ python benchmark/bench_quantum_vs_pytorch.py
 # 6. Connect to IBM Quantum (or test offline with --mock)
 python scripts/ibm_quantum_bridge.py --mock --shots 4000 --gate X
 ```
+
+---
+
+## Production Interfaces (CLI · C99 FFI · Python SDK)
+
+### 1. Standalone CLI (`darkforest_cli`)
+```bash
+# Build with optional CUDA acceleration
+cargo build --release -p darkforest-core --features cuda --bin darkforest_cli
+
+# Check version & CUDA status
+./target/release/darkforest_cli --version
+
+# Compile a Stim circuit to a reusable JSON DEM
+darkforest_cli qec-compile data/google_willow_d3/circuit_ideal.stim --out willow_d3_dem.json --prior willow --p 0.003
+
+# Strictly causal zero-label calibration (add --cuda for GPU BP-EM)
+darkforest_cli qec-calibrate willow_d3_dem.json data/google_willow_d3/detection_events.b8 --out weights.json --shots 4500 --cuda
+
+# Batch decode (.b8) in realtime / balanced / max mode
+darkforest_cli qec-decode willow_d3_dem.json data/google_willow_d3/detection_events.b8 --weights weights.json --mode max --shots 1000
+
+# Bounded-memory sliding-window streaming decode
+darkforest_cli qec-stream willow_d3_dem.json data/google_willow_d3/detection_events.b8 --weights weights.json --shots 50
+
+# End-to-end held-out Willow benchmark
+darkforest_cli qec-bench data/google_willow_d3 --mode realtime
+```
+
+### 2. Linkable C99 Shared Library (`darkforest_qec.h`)
+Building `darkforest-core` emits `darkforest_core.dll` / `darkforest_core.dll.lib` (or `.so` / `.dylib` on Unix) with a panic-safe (`catch_unwind`) C99 ABI including:
+- `df_qec_version`, `df_qec_last_error`
+- `df_qec_decoder_from_stim_file`, `df_qec_decoder_from_stim_str`, `df_qec_decoder_from_dem_json`
+- `df_qec_decoder_calibrate_b8`, `df_qec_decoder_decode_shot`, `df_qec_decoder_decode_shot_soft`, `df_qec_decoder_decode_batch_b8` (zero-clone thread-safe), `df_qec_decoder_save_weights`, `df_qec_decoder_load_weights`
+- `df_qec_stream_from_decoder`, `df_qec_stream_dets_per_round`, `df_qec_stream_push_round`, `df_qec_stream_flush`, `df_qec_stream_reset`, `df_qec_stream_free`
+
+See [c_qec_smoke.c](darkforest-core/examples/c_qec_smoke.c) for a complete standalone C99 integration example.
+
+### 3. Typed Python SDK (`darkforest`)
+```powershell
+# Build & install the CUDA-enabled Python extension and run pytest
+powershell -ExecutionPolicy Bypass -File scripts/build_python.ps1
+```
+```python
+import darkforest
+
+dem = darkforest.CircuitDem.from_stim_file("data/google_willow_d3/circuit_ideal.stim", prior="willow", base_p=0.003)
+dec = darkforest.QecDecoder.from_dem(dem, mode="realtime")
+dec.calibrate_b8(open("data/google_willow_d3/detection_events.b8", "rb").read(), 1000)
+preds = dec.decode_batch_b8_cuda(det_bytes, 512) if darkforest.has_cuda() else dec.decode_batch_b8(det_bytes, 512)
+
+# Multi-observable (up to 64 logical observables) & exact memory telemetry
+obs_mask = dec.decode_shot_multi([False] * dec.num_detectors)
+mem_kb = dec.memory_bytes() / 1024
+
+stream = darkforest.StreamingQecDecoder.from_decoder(dec)
+chunk = stream.push_round([False] * stream.dets_per_round)
+tail = stream.flush()
+```
+
+### 4. Closed-Loop Surface-Code Self-Healing & Packaging (`DemPhysicsBridge`, CMake, Docker, Release Bundle)
+- **Closed-loop Surface-Code Syndrome-to-Pulse Healing (`DemPhysicsBridge`)**: Maps Stim-compiled rotated surface-code hyperedges to physical data qubits, inverts drifting hidden-TLS coupling via exact `4×4` `f64` Lindblad dynamics, and compiles 14-bit IQ AWG decoupling pulses via `NeuralQuantumController` in **`23.3 µs`**:
+  - `cargo run --release -p darkforest-core --bin surface_code_self_healing`
+  - Measured (`d=3, R=3`, drifted `Q4`): localized **`Q4` (`exact=true`)**, physical gate infidelity **`34.17% → 3.25%` (`10.51×`)**, LER **`1.30%` (static) / `0.62%` (oracle decoder-only) → `0.15%` (`8.67×` vs. static · `4.17×` vs. oracle)**.
+- **Exact $\mathbb{F}_2$ Walsh-Hadamard 3/4-Body Cumulant Inversion**: Möbius inversion cancels all lower-order errors identically (see [DARK_FOREST_QEC_PAPER.md](docs/DARK_FOREST_QEC_PAPER.md)).
+- **100% Audit Remediation**: All findings in [AUDIT_REPORT.md](docs/AUDIT_REPORT.md) resolved, including `RwLock`-synchronized `Storage` thread-safety (Audit 1.5), `TcpTransport` auth & frame limits (2.1, 2.2), and host-side CUDA `d_head` checks (2.4).
+- **Cross-Platform Packaging**:
+  - CMake target `darkforest::qec` ([CMakeLists.txt](darkforest-core/CMakeLists.txt)) & `pkg-config` ([darkforest_qec.pc.in](darkforest-core/darkforest_qec.pc.in))
+  - Reproducible multi-stage container ([Dockerfile](Dockerfile))
+  - Cross-platform CI matrix (`ubuntu`/`windows`/`macos` in [ci.yml](.github/workflows/ci.yml)) & automated release wheels/bundles ([release.yml](.github/workflows/release.yml))
+  - Local verified Windows release bundle: `powershell -ExecutionPolicy Bypass -File scripts/build_release_bundle.ps1`
 
 ---
 

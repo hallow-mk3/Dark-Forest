@@ -10,6 +10,7 @@ from importlib import import_module
 cuda_roots = [
     os.environ.get("CUDA_HOME"),
     os.environ.get("CUDA_PATH"),
+    r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5",
     r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.3",
     r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8",
     r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6",
@@ -37,9 +38,12 @@ _darkforest_py = import_module("darkforest._darkforest_py")
 version = _darkforest_py.version
 product_name = _darkforest_py.product_name
 status = _darkforest_py.status
+has_cuda = _darkforest_py.has_cuda
 smoke_test = _darkforest_py.smoke_test
 benchmark_matrix_step = _darkforest_py.benchmark_matrix_step
 cuda_sync = _darkforest_py.cuda_sync
+learn_quantum_hardware_json = _darkforest_py.learn_quantum_hardware_json
+synthesize_decoupling_gate_json = _darkforest_py.synthesize_decoupling_gate_json
 Tensor = getattr(_darkforest_py, "Tensor", None)
 SGD = getattr(_darkforest_py, "SGD", None)
 AdamW = getattr(_darkforest_py, "AdamW", None)
@@ -49,6 +53,9 @@ StaticLoRAConfig = _darkforest_py.StaticLoRAConfig
 StaticLoRAGPT2 = _darkforest_py.StaticLoRAGPT2
 EngineConfig = getattr(_darkforest_py, "EngineConfig", None)
 Engine = getattr(_darkforest_py, "Engine", None)
+CircuitDem = getattr(_darkforest_py, "CircuitDem", None)
+QecDecoder = getattr(_darkforest_py, "QecDecoder", None)
+StreamingQecDecoder = getattr(_darkforest_py, "StreamingQecDecoder", None)
 
 if Tensor is not None:
     def tensor_numpy(self):
@@ -72,15 +79,24 @@ __all__ = [
     "version",
     "product_name",
     "status",
+    "has_cuda",
     "smoke_test",
     "benchmark_matrix_step",
     "cuda_sync",
+    "learn_quantum_hardware_json",
+    "synthesize_decoupling_gate_json",
     "Tensor",
+    "SGD",
+    "AdamW",
+    "no_grad",
     "StaticGPT2",
     "StaticLoRAConfig",
     "StaticLoRAGPT2",
     "EngineConfig",
     "Engine",
+    "CircuitDem",
+    "QecDecoder",
+    "StreamingQecDecoder",
     "__version__",
     "__product_name__",
     "__status__",

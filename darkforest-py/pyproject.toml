@@ -4,19 +4,21 @@ build-backend = "maturin"
 
 [project]
 name = "darkforest"
-version = "1.0.0"
-description = "Deterministic Rust and CUDA machine learning runtime featuring pre-allocated static execution graphs and custom fused attention kernels."
+version = "1.1.0"
+description = "Deterministic Rust & CUDA engine for production circuit-level Quantum Error Correction (QEC) and static-graph AI runtimes."
 readme = "../README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Dark Forest contributors" }]
-keywords = ["ml", "autograd", "rust", "cuda", "machine-learning"]
+keywords = ["quantum-error-correction", "qec", "stim", "mwpm", "belief-propagation", "rust", "cuda", "autograd"]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Science/Research",
   "Intended Audience :: Developers",
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
   "Programming Language :: Rust",
+  "Topic :: Scientific/Engineering :: Physics",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 

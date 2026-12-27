@@ -13,7 +13,6 @@ default-members = [
 resolver = "2"
 
 [workspace.dependencies]
-thiserror   = "1"
 anyhow      = "1"
 half        = { version = "2", features = ["num-traits"] }
 num-traits  = "0.2"

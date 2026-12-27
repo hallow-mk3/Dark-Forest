@@ -1,6 +1,9 @@
 [package]
 name = "darkforest-cuda"
-version = "1.0.0"
+version = "1.1.0"
+description = "Custom CUDA kernels for Dark Forest (FlashAttention-2, Delta-Rule scan, f64 Lindblad adjoint, batched QEC Belief Propagation)."
+license = "MIT"
+repository = "https://github.com/hallow-mk3/Dark-Forest"
 edition = "2021"
 build = "build.rs"
 
@@ -9,8 +12,6 @@ cuda_kernels = []
 
 [dependencies]
 anyhow    = { workspace = true }
-thiserror = { workspace = true }
-log       = { workspace = true }
 
 [build-dependencies]
 # cc = "1"  # uncomment when CUDA toolkit is available

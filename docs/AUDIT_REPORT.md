@@ -128,7 +128,11 @@ While the core CUDA online-softmax attention implementation and static memory pr
 | `TcpTransport::barrier` no-op stub | High | Flaw | **Fixed**: Coordinated master-token two-phase barrier |
 | `ChannelTransport::barrier` premature release | High | Flaw | **Fixed**: Added worker release channels |
 | `recv_from` frame length mismatch desync | Medium | Flaw | **Fixed**: Added socket stream drain loop |
+| `Storage` unsound `Sync` / lock-free interior mutability (Audit 1.5) | High | Flaw | **Fixed**: Added `std::sync::RwLock<()>` and synchronized `read_val_sync`/`write_val_sync`/`with_read_slice`/`with_write_slice` accessors with concurrency test |
 | `Storage` integer overflow in byte offsets | Medium | Vulnerability | **Fixed**: Replaced with `checked_mul` / `checked_add` |
+| `TcpTransport` unauthenticated cleartext handshake (Audit 2.1) | High | Vulnerability | **Fixed**: Added `TcpTransport::new_with_token` / `DARKFOREST_CLUSTER_TOKEN` digest handshake + constant-time verification and rank bounds validation |
+| `TcpTransport` oversized frame header DoS (Audit 2.2) | Medium | Vulnerability | **Fixed**: Enforced `MAX_TCP_FRAME_BYTES` (256 MiB) ceiling and checked arithmetic before allocation or draining |
+| CUDA attention `__trap()` abort on invalid `d_head` (Audit 2.4) | Medium | Vulnerability | **Fixed**: Added host-side `d_head in 1..=128` validation returning `Err` across all fused/flash/paged attention wrappers |
 | `verify_all.py` misleading PyTorch suites | High | Fabrication | **Fixed**: Transparently re-labeled as baseline references |
 | `verify_proof.py` synthetic proofs | High | Fabrication | **Fixed**: Added clear reference POC disclaimers |
 | 480 MB GPT-2 training claim | High | Fabrication | **Fixed**: Corrected to 3,170 MB empirical reality |

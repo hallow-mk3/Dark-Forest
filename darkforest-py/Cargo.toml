@@ -1,10 +1,10 @@
 [package]
 name = "darkforest-py"
-version = "1.0.0"
+version = "1.1.0"
 description = "Python bindings for the Dark Forest ML runtime"
 license = "MIT"
 authors = ["Dark Forest contributors"]
-repository = "https://github.com/your-org/darkforest"
+repository = "https://github.com/hallow-mk3/Dark-Forest"
 keywords = ["python", "ml", "autograd", "bindings"]
 categories = ["api-bindings", "machine-learning"]
 edition = "2021"
@@ -15,11 +15,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pyo3 = { version = "0.22", features = ["extension-module"], optional = true }
-darkforest-core = { path = "../darkforest-core" }
-anyhow = { workspace = true }
-serde_json = { workspace = true }
+darkforest-core = { path = "../darkforest-core", optional = true }
+anyhow = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [features]
 default = []
-python = ["pyo3"]
-cuda = ["darkforest-core/cuda"]
+python = ["pyo3", "dep:darkforest-core", "dep:anyhow", "dep:serde_json"]
+cuda = ["darkforest-core?/cuda"]

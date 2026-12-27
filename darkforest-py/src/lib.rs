@@ -26,9 +26,15 @@ fn product_name() -> PyResult<String> {
 #[pyfunction]
 fn status() -> PyResult<String> {
     Ok(
-        "alpha-ready: Rust autograd core, CUDA fallback path, Python bindings scaffolded"
+        "production: compiled Rust & CUDA engine for circuit-level QEC, quantum hardware physics, and static-graph AI"
             .to_string(),
     )
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+fn has_cuda() -> bool {
+    cfg!(feature = "cuda")
 }
 
 #[cfg(feature = "python")]
@@ -71,6 +77,7 @@ fn smoke_test() -> PyResult<String> {
 fn benchmark_matrix_step(steps: usize, rows: usize, cols: usize) -> PyResult<HashMap<String, f64>> {
     use darkforest_core::autograd::Value;
     use darkforest_core::tensor::Tensor;
+    #[cfg(not(feature = "cuda"))]
     use std::time::Instant;
 
     if rows == 0 || cols == 0 || steps == 0 {
@@ -1510,11 +1517,381 @@ fn synthesize_decoupling_gate_json(
 }
 
 #[cfg(feature = "python")]
+#[pyclass(name = "CircuitDem")]
+#[derive(Clone)]
+pub struct PyCircuitDem {
+    inner: darkforest_core::quantum::CompiledCircuitDem,
+}
+
+#[cfg(feature = "python")]
+#[pymethods]
+impl PyCircuitDem {
+    #[staticmethod]
+    #[pyo3(signature = (path, prior="willow", base_p=0.003))]
+    fn from_stim_file(path: &str, prior: &str, base_p: f64) -> PyResult<Self> {
+        let params = match prior.to_ascii_lowercase().as_str() {
+            "willow" => Some(darkforest_core::quantum::CircuitNoiseParams::willow_prior(base_p)),
+            "si1000" => Some(darkforest_core::quantum::CircuitNoiseParams::si1000(base_p)),
+            "circuit" | "embedded" | "none" => None,
+            other => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "unknown prior '{other}' (expected willow, si1000, or circuit)"
+                )))
+            }
+        };
+        let inner = darkforest_core::quantum::try_compile_dem_from_stim_file(
+            std::path::Path::new(path),
+            params,
+        )
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (stim_text, prior="willow", base_p=0.003))]
+    fn from_stim_str(stim_text: &str, prior: &str, base_p: f64) -> PyResult<Self> {
+        let params = match prior.to_ascii_lowercase().as_str() {
+            "willow" => Some(darkforest_core::quantum::CircuitNoiseParams::willow_prior(base_p)),
+            "si1000" => Some(darkforest_core::quantum::CircuitNoiseParams::si1000(base_p)),
+            "circuit" | "embedded" | "none" => None,
+            other => {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "unknown prior '{other}' (expected willow, si1000, or circuit)"
+                )))
+            }
+        };
+        let inner = darkforest_core::quantum::try_compile_dem_from_stim_str(stim_text, params)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(Self { inner })
+    }
+
+    fn save_json(&self, path: &str) -> PyResult<()> {
+        self.inner
+            .save_json(std::path::Path::new(path))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))
+    }
+
+    #[staticmethod]
+    fn load_json(path: &str) -> PyResult<Self> {
+        let inner = darkforest_core::quantum::CompiledCircuitDem::load_json(std::path::Path::new(path))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn distance(&self) -> usize {
+        self.inner.distance
+    }
+    #[getter]
+    fn rounds(&self) -> usize {
+        self.inner.rounds
+    }
+    #[getter]
+    fn num_detectors(&self) -> usize {
+        self.inner.num_detectors
+    }
+    #[getter]
+    fn num_hyperedges(&self) -> usize {
+        self.inner.hyperedges.len()
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "CircuitDem(d={}, rounds={}, detectors={}, hyperedges={})",
+            self.inner.distance,
+            self.inner.rounds,
+            self.inner.num_detectors,
+            self.inner.hyperedges.len()
+        )
+    }
+}
+
+#[cfg(feature = "python")]
+#[pyclass(name = "QecDecoder")]
+pub struct PyQecDecoder {
+    inner: darkforest_core::quantum::ProductionQecDecoder,
+}
+
+#[cfg(feature = "python")]
+#[pymethods]
+impl PyQecDecoder {
+    #[staticmethod]
+    #[pyo3(signature = (dem, mode="realtime"))]
+    fn from_dem(dem: &PyCircuitDem, mode: &str) -> PyResult<Self> {
+        let m = darkforest_core::quantum::DecodeMode::from_name(mode)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{e}")))?;
+        Ok(Self {
+            inner: darkforest_core::quantum::ProductionQecDecoder::from_dem(dem.inner.clone(), m),
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (path, prior="willow", base_p=0.003, mode="realtime"))]
+    fn from_stim_file(path: &str, prior: &str, base_p: f64, mode: &str) -> PyResult<Self> {
+        let dem = PyCircuitDem::from_stim_file(path, prior, base_p)?;
+        Self::from_dem(&dem, mode)
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (stim_text, prior="willow", base_p=0.003, mode="realtime"))]
+    fn from_stim_str(stim_text: &str, prior: &str, base_p: f64, mode: &str) -> PyResult<Self> {
+        let dem = PyCircuitDem::from_stim_str(stim_text, prior, base_p)?;
+        Self::from_dem(&dem, mode)
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (path, mode="realtime"))]
+    fn from_dem_json(path: &str, mode: &str) -> PyResult<Self> {
+        let m = darkforest_core::quantum::DecodeMode::from_name(mode)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{e}")))?;
+        let inner = darkforest_core::quantum::ProductionQecDecoder::from_dem_json(
+            std::path::Path::new(path),
+            m,
+        )
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn num_detectors(&self) -> usize {
+        self.inner.dem.num_detectors
+    }
+
+    #[getter]
+    fn num_observables(&self) -> usize {
+        self.inner.dem.num_observables
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.inner.memory_bytes()
+    }
+
+    #[pyo3(signature = (syndrome, seed=0))]
+    fn decode_shot_multi(&self, syndrome: Vec<bool>, seed: u64) -> u64 {
+        self.inner.decode_shot_multi(&syndrome, seed)
+    }
+
+    fn decode_batch_b8_multi(&mut self, det_bytes: &[u8], n_shots: usize) -> PyResult<Vec<u64>> {
+        let (masks, _tel) = self
+            .inner
+            .decode_batch_b8_multi(det_bytes, n_shots)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(masks)
+    }
+
+    #[getter]
+    fn bytes_per_shot(&self) -> usize {
+        self.inner.dem.bytes_per_shot
+    }
+
+    #[getter]
+    fn mode(&self) -> &str {
+        self.inner.mode.as_str()
+    }
+
+    fn set_mode(&mut self, mode: &str) -> PyResult<()> {
+        let m = darkforest_core::quantum::DecodeMode::from_name(mode)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{e}")))?;
+        self.inner.set_mode(m);
+        Ok(())
+    }
+
+    fn calibrate_b8(&mut self, det_bytes: &[u8], n_shots: usize) -> PyResult<()> {
+        self.inner
+            .calibrate_from_b8(det_bytes, n_shots)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))
+    }
+
+    #[pyo3(signature = (syndrome, seed=0))]
+    fn decode_shot(&self, syndrome: Vec<bool>, seed: u64) -> bool {
+        self.inner.decode_shot(&syndrome, seed)
+    }
+
+    #[pyo3(signature = (syndrome, soft_det_llrs, seed=0))]
+    fn decode_shot_soft(&self, syndrome: Vec<bool>, soft_det_llrs: Vec<f64>, seed: u64) -> bool {
+        self.inner.decode_shot_soft(&syndrome, &soft_det_llrs, seed)
+    }
+
+    fn decode_batch_b8(&mut self, det_bytes: &[u8], n_shots: usize) -> PyResult<Vec<bool>> {
+        let (preds, _tel) = self
+            .inner
+            .decode_batch_b8(det_bytes, n_shots)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(preds)
+    }
+
+    fn decode_batch_b8_cuda(&mut self, det_bytes: &[u8], n_shots: usize) -> PyResult<Vec<bool>> {
+        #[cfg(feature = "cuda")]
+        {
+            let (preds, _tel) = self
+                .inner
+                .decode_batch_b8_cuda(det_bytes, n_shots)
+                .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+            Ok(preds)
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (det_bytes, n_shots);
+            Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
+                "darkforest was built without CUDA support",
+            ))
+        }
+    }
+
+    fn save_weights(&self, path: &str) -> PyResult<()> {
+        self.inner
+            .save_weights(std::path::Path::new(path))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))
+    }
+
+    fn load_weights(&mut self, path: &str) -> PyResult<()> {
+        self.inner
+            .load_weights(std::path::Path::new(path))
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))
+    }
+
+    fn telemetry(&self) -> HashMap<String, f64> {
+        let t = &self.inner.last_telemetry;
+        let mut m = HashMap::new();
+        m.insert("shots_decoded".to_string(), t.shots_decoded as f64);
+        m.insert("mean_us".to_string(), t.mean_us);
+        m.insert("p50_us".to_string(), t.p50_us);
+        m.insert("p95_us".to_string(), t.p95_us);
+        m.insert("p99_us".to_string(), t.p99_us);
+        m.insert("bp_conv_rate".to_string(), t.bp_conv_rate);
+        m
+    }
+}
+
+#[cfg(feature = "python")]
+#[pyclass(name = "StreamingQecDecoder")]
+pub struct PyStreamingQecDecoder {
+    inner: darkforest_core::quantum::StreamingQecDecoder,
+}
+
+#[cfg(feature = "python")]
+#[pymethods]
+impl PyStreamingQecDecoder {
+    #[staticmethod]
+    #[pyo3(signature = (dem, window_rounds=None, commit_rounds=None))]
+    fn from_dem(
+        dem: &PyCircuitDem,
+        window_rounds: Option<usize>,
+        commit_rounds: Option<usize>,
+    ) -> PyResult<Self> {
+        let mut cfg = darkforest_core::quantum::StreamingConfig::for_distance(dem.inner.distance);
+        if let Some(w) = window_rounds {
+            cfg.window_rounds = w;
+        }
+        if let Some(f) = commit_rounds {
+            cfg.commit_rounds = f;
+        }
+        let inner = darkforest_core::quantum::StreamingQecDecoder::from_dem(&dem.inner, cfg)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (decoder, window_rounds=None, commit_rounds=None))]
+    fn from_decoder(
+        decoder: &PyQecDecoder,
+        window_rounds: Option<usize>,
+        commit_rounds: Option<usize>,
+    ) -> PyResult<Self> {
+        let mut cfg =
+            darkforest_core::quantum::StreamingConfig::for_distance(decoder.inner.dem.distance);
+        if let Some(w) = window_rounds {
+            cfg.window_rounds = w;
+        }
+        if let Some(f) = commit_rounds {
+            cfg.commit_rounds = f;
+        }
+        let inner = darkforest_core::quantum::StreamingQecDecoder::from_decoder(&decoder.inner, cfg)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn dets_per_round(&self) -> usize {
+        self.inner.dets_per_round
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.inner.memory_bytes()
+    }
+
+    fn push_round(&mut self, round_det_bits: Vec<bool>) -> PyResult<Option<HashMap<String, f64>>> {
+        let chunk = self
+            .inner
+            .push_round(&round_det_bits)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(chunk.map(|c| {
+            let mut m = HashMap::new();
+            m.insert("start_round".to_string(), c.start_round as f64);
+            m.insert("committed_rounds".to_string(), c.committed_rounds as f64);
+            m.insert("logical_flip_delta".to_string(), if c.logical_flip_delta { 1.0 } else { 0.0 });
+            m.insert("latency_us".to_string(), c.latency_us);
+            m.insert("defects_in_window".to_string(), c.defects_in_window as f64);
+            m
+        }))
+    }
+
+    fn push_round_soft(
+        &mut self,
+        round_det_bits: Vec<bool>,
+        round_soft_llrs: Vec<f64>,
+    ) -> PyResult<Option<HashMap<String, f64>>> {
+        let chunk = self
+            .inner
+            .push_round_soft(&round_det_bits, &round_soft_llrs)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+        Ok(chunk.map(|c| {
+            let mut m = HashMap::new();
+            m.insert("start_round".to_string(), c.start_round as f64);
+            m.insert("committed_rounds".to_string(), c.committed_rounds as f64);
+            m.insert("logical_flip_delta".to_string(), if c.logical_flip_delta { 1.0 } else { 0.0 });
+            m.insert("latency_us".to_string(), c.latency_us);
+            m.insert("defects_in_window".to_string(), c.defects_in_window as f64);
+            m
+        }))
+    }
+
+    fn flush(&mut self) -> HashMap<String, f64> {
+        let c = self.inner.flush();
+        let mut m = HashMap::new();
+        m.insert("start_round".to_string(), c.start_round as f64);
+        m.insert("committed_rounds".to_string(), c.committed_rounds as f64);
+        m.insert("logical_flip_delta".to_string(), if c.logical_flip_delta { 1.0 } else { 0.0 });
+        m.insert("latency_us".to_string(), c.latency_us);
+        m.insert("defects_in_window".to_string(), c.defects_in_window as f64);
+        m
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn telemetry(&self) -> HashMap<String, f64> {
+        let t = self.inner.telemetry();
+        let mut m = HashMap::new();
+        m.insert("rounds_ingested".to_string(), t.rounds_ingested as f64);
+        m.insert("rounds_committed".to_string(), t.rounds_committed as f64);
+        m.insert("commits".to_string(), t.commits as f64);
+        m.insert("total_logical_flips".to_string(), t.total_logical_flips as f64);
+        m.insert("mean_commit_us".to_string(), t.mean_commit_us);
+        m.insert("mean_per_round_us".to_string(), t.mean_per_round_us);
+        m.insert("p95_per_round_us".to_string(), t.p95_per_round_us);
+        m.insert("moving_defect_rate".to_string(), t.moving_defect_rate);
+        m
+    }
+}
+
+#[cfg(feature = "python")]
 #[pymodule]
 fn _darkforest_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(product_name, m)?)?;
     m.add_function(wrap_pyfunction!(status, m)?)?;
+    m.add_function(wrap_pyfunction!(has_cuda, m)?)?;
     m.add_function(wrap_pyfunction!(smoke_test, m)?)?;
     m.add_function(wrap_pyfunction!(benchmark_matrix_step, m)?)?;
     m.add_function(wrap_pyfunction!(cuda_sync, m)?)?;
@@ -1529,6 +1906,9 @@ fn _darkforest_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStaticLoRAGPT2>()?;
     m.add_class::<PyEngineConfig>()?;
     m.add_class::<PyEngine>()?;
+    m.add_class::<PyCircuitDem>()?;
+    m.add_class::<PyQecDecoder>()?;
+    m.add_class::<PyStreamingQecDecoder>()?;
     Ok(())
 }
 
