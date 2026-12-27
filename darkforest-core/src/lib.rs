@@ -28,10 +28,11 @@ pub use semantic_type::{SemanticConcept, SemanticContract, TypeCheckResult};
 pub use autograd::{checkpoint, no_grad};
 pub use data::{DataLoader, Dataset, TensorDataset};
 pub use engine::{
-    load_gpt2_safetensors, save_gpt2_safetensors, BPETokenizer, ByteTokenizer, CharTokenizer, Engine,
-    EngineConfig, GenerationReport, HybridDeltaBlock, HybridDeltaLM, HybridDeltaLMConfig,
-    HybridDeltaLMState, SafeTensorsFile, SamplerConfig, StaticGPT2, StaticLoRAConfig,
-    StaticLoRAGPT2, Tokenizer,
+    gated_delta_scan_bwd_cpu, gated_delta_scan_fwd_cpu, load_gpt2_safetensors,
+    save_gpt2_safetensors, BPETokenizer, ByteTokenizer, CharTokenizer, Engine, EngineConfig,
+    GatedDeltaConfig, GatedDeltaGrads, GenerationReport, HouseholderStateTracker, HybridDeltaBlock,
+    HybridDeltaLM, HybridDeltaLMConfig, HybridDeltaLMState, SafeTensorsFile, SamplerConfig,
+    StaticGPT2, StaticLoRAConfig, StaticLoRAGPT2, Tokenizer,
 };
 pub use optimizer::{AdamW, OffloadedAdamW, SGD};
 pub use scheduler::{CosineAnnealingLR, ExponentialLR, LRScheduler, StepLR};
@@ -50,6 +51,9 @@ pub fn cuda_sync() -> anyhow::Result<()> {
 
 #[cfg(feature = "cuda")]
 pub type CudaEventTimer = darkforest_cuda::CudaEventTimer;
+
+#[cfg(feature = "cuda")]
+pub use darkforest_cuda::kernels::{cuda_gated_delta_fwd_bwd_host, GatedDeltaCudaResult};
 
 #[cfg(all(test, feature = "cuda"))]
 mod cuda_tests {

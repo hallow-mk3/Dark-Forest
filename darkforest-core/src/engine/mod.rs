@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod delta_memory;
+pub mod gated_delta;
 pub mod generate;
 pub mod holographic;
 pub mod hybrid_delta_lm;
@@ -19,6 +20,10 @@ pub mod tokenizer;
 
 pub use config::EngineConfig;
 pub use delta_memory::{DeltaMemoryCache, DeltaMemoryConfig, DifferentiableDeltaMemoryCell};
+pub use gated_delta::{
+    gated_delta_scan_bwd_cpu, gated_delta_scan_fwd_cpu, GatedDeltaConfig, GatedDeltaGrads,
+    HouseholderStateTracker,
+};
 pub use generate::{
     argmax, generate, generate_static, generate_static_fast, sample_next_token, sample_next_token_slice,
     sample_next_token_slice_with_context, GenerationReport, SamplerConfig, StopReason,

@@ -2167,3 +2167,126 @@ pub fn cuda_delta_scan_fwd_host(
         Err(anyhow::Error::msg("CUDA kernels not compiled"))
     }
 }
+
+/// Result of fused SMEM forward + chunk-checkpointed exact adjoint backward
+/// for Signed Householder-Gated DeltaNet (`gated_delta_scan.cu`).
+#[derive(Clone, Debug)]
+pub struct GatedDeltaCudaResult {
+    pub out: Vec<f32>,
+    pub dq: Vec<f32>,
+    pub dk: Vec<f32>,
+    pub dv: Vec<f32>,
+    pub dalphas: Vec<f32>,
+    pub dbetas: Vec<f32>,
+    pub fwd_us: f32,
+    pub bwd_us: f32,
+    pub vram_bytes: usize,
+}
+
+/// Execute Signed Householder-Gated DeltaNet forward + exact chunk-checkpointed
+/// reverse-mode adjoint backward on GPU (`sm_120`).
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_gated_delta_fwd_bwd_host(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    alphas: &[f32],
+    betas: &[f32],
+    dout: &[f32],
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+) -> Result<GatedDeltaCudaResult> {
+    let total_qkv = bh * seq_len * d_head;
+    let total_ab = bh * seq_len;
+    if q.len() != total_qkv || k.len() != total_qkv || v.len() != total_qkv || dout.len() != total_qkv {
+        return Err(anyhow::anyhow!("q/k/v/dout len must equal BH*T*D ({total_qkv})"));
+    }
+    if alphas.len() != total_ab || betas.len() != total_ab {
+        return Err(anyhow::anyhow!("alphas/betas len must equal BH*T ({total_ab})"));
+    }
+    if d_head == 0 || d_head > 64 {
+        return Err(anyhow::anyhow!("d_head ({d_head}) must be in 1..=64"));
+    }
+    if chunk_size == 0 || chunk_size > 64 {
+        return Err(anyhow::anyhow!("chunk_size ({chunk_size}) must be in 1..=64"));
+    }
+
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn run_gated_delta_fwd_bwd_host(
+                h_q: *const f32,
+                h_k: *const f32,
+                h_v: *const f32,
+                h_alphas: *const f32,
+                h_betas: *const f32,
+                h_dout: *const f32,
+                h_out: *mut f32,
+                h_dq: *mut f32,
+                h_dk: *mut f32,
+                h_dv: *mut f32,
+                h_dalphas: *mut f32,
+                h_dbetas: *mut f32,
+                bh: i32,
+                t: i32,
+                d: i32,
+                chunk_size: i32,
+                out_fwd_us: *mut f32,
+                out_bwd_us: *mut f32,
+                out_vram_bytes: *mut usize,
+            ) -> i32;
+        }
+        let mut out = vec![0.0f32; total_qkv];
+        let mut dq = vec![0.0f32; total_qkv];
+        let mut dk = vec![0.0f32; total_qkv];
+        let mut dv = vec![0.0f32; total_qkv];
+        let mut dalphas = vec![0.0f32; total_ab];
+        let mut dbetas = vec![0.0f32; total_ab];
+        let mut fwd_us = 0.0f32;
+        let mut bwd_us = 0.0f32;
+        let mut vram_bytes = 0usize;
+        let rc = run_gated_delta_fwd_bwd_host(
+            q.as_ptr(),
+            k.as_ptr(),
+            v.as_ptr(),
+            alphas.as_ptr(),
+            betas.as_ptr(),
+            dout.as_ptr(),
+            out.as_mut_ptr(),
+            dq.as_mut_ptr(),
+            dk.as_mut_ptr(),
+            dv.as_mut_ptr(),
+            dalphas.as_mut_ptr(),
+            dbetas.as_mut_ptr(),
+            bh as i32,
+            seq_len as i32,
+            d_head as i32,
+            chunk_size as i32,
+            &mut fwd_us,
+            &mut bwd_us,
+            &mut vram_bytes,
+        );
+        if rc != 0 {
+            return Err(anyhow::anyhow!("run_gated_delta_fwd_bwd_host failed ({rc})"));
+        }
+        return Ok(GatedDeltaCudaResult {
+            out,
+            dq,
+            dk,
+            dv,
+            dalphas,
+            dbetas,
+            fwd_us,
+            bwd_us,
+            vram_bytes,
+        });
+    }
+
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (q, k, v, alphas, betas, dout, chunk_size);
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}

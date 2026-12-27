@@ -195,3 +195,26 @@ def test_multi_observable_and_memory_telemetry():
 
     stream = darkforest.StreamingQecDecoder.from_decoder(dec)
     assert stream.memory_bytes() > 0
+
+
+def test_gated_delta_householder_fwd_bwd():
+    import darkforest
+
+    bh, t_len, d = 2, 12, 8
+    rng = np.random.default_rng(7)
+    q = rng.standard_normal(bh * t_len * d).astype(np.float32).tolist()
+    k = rng.standard_normal(bh * t_len * d).astype(np.float32).tolist()
+    v = rng.standard_normal(bh * t_len * d).astype(np.float32).tolist()
+    a = rng.uniform(0.7, 0.99, size=bh * t_len).astype(np.float32).tolist()
+    b = rng.uniform(0.1, 1.95, size=bh * t_len).astype(np.float32).tolist()
+    do = rng.standard_normal(bh * t_len * d).astype(np.float32).tolist()
+
+    res = darkforest.gated_delta_fwd_bwd(q, k, v, a, b, do, bh, t_len, d, 4)
+    for key in ("out", "dq", "dk", "dv"):
+        arr = np.array(res[key], dtype=np.float32)
+        assert arr.shape == (bh * t_len * d,)
+        assert np.all(np.isfinite(arr))
+    for key in ("dalphas", "dbetas"):
+        arr = np.array(res[key], dtype=np.float32)
+        assert arr.shape == (bh * t_len,)
+        assert np.all(np.isfinite(arr))

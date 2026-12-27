@@ -44,6 +44,7 @@ benchmark_matrix_step = _darkforest_py.benchmark_matrix_step
 cuda_sync = _darkforest_py.cuda_sync
 learn_quantum_hardware_json = _darkforest_py.learn_quantum_hardware_json
 synthesize_decoupling_gate_json = _darkforest_py.synthesize_decoupling_gate_json
+gated_delta_fwd_bwd = _darkforest_py.gated_delta_fwd_bwd
 Tensor = getattr(_darkforest_py, "Tensor", None)
 SGD = getattr(_darkforest_py, "SGD", None)
 AdamW = getattr(_darkforest_py, "AdamW", None)
@@ -85,6 +86,7 @@ __all__ = [
     "cuda_sync",
     "learn_quantum_hardware_json",
     "synthesize_decoupling_gate_json",
+    "gated_delta_fwd_bwd",
     "Tensor",
     "SGD",
     "AdamW",

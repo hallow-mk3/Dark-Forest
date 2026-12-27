@@ -130,6 +130,10 @@ path = "src/bin/bench_delta_cuda.rs"
 required-features = ["cuda"]
 
 [[bin]]
+name = "bench_householder_ai"
+path = "src/bin/bench_householder_ai.rs"
+
+[[bin]]
 name = "train_hybrid_delta_lm"
 path = "src/bin/train_hybrid_delta_lm.rs"
 

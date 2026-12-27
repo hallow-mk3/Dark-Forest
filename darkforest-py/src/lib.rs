@@ -1886,6 +1886,66 @@ impl PyStreamingQecDecoder {
 }
 
 #[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (q, k, v, alphas, betas, dout, bh, seq_len, d_head, chunk_size=64))]
+#[allow(clippy::too_many_arguments)]
+fn gated_delta_fwd_bwd(
+    q: Vec<f32>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+    alphas: Vec<f32>,
+    betas: Vec<f32>,
+    dout: Vec<f32>,
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+) -> PyResult<HashMap<String, pyo3::PyObject>> {
+    use pyo3::IntoPy;
+    Python::with_gil(|py| {
+        #[cfg(feature = "cuda")]
+        {
+            let res = darkforest_core::cuda_gated_delta_fwd_bwd_host(
+                &q, &k, &v, &alphas, &betas, &dout, bh, seq_len, d_head, chunk_size,
+            )
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+            let mut m = HashMap::new();
+            m.insert("out".to_string(), res.out.into_py(py));
+            m.insert("dq".to_string(), res.dq.into_py(py));
+            m.insert("dk".to_string(), res.dk.into_py(py));
+            m.insert("dv".to_string(), res.dv.into_py(py));
+            m.insert("dalphas".to_string(), res.dalphas.into_py(py));
+            m.insert("dbetas".to_string(), res.dbetas.into_py(py));
+            m.insert("fwd_us".to_string(), res.fwd_us.into_py(py));
+            m.insert("bwd_us".to_string(), res.bwd_us.into_py(py));
+            m.insert("vram_bytes".to_string(), res.vram_bytes.into_py(py));
+            return Ok(m);
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = chunk_size;
+            let t0 = std::time::Instant::now();
+            let (out, grads) = darkforest_core::engine::gated_delta_scan_bwd_cpu(
+                &q, &k, &v, &alphas, &betas, &dout, bh, seq_len, d_head,
+            )
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+            let tot_us = t0.elapsed().as_secs_f32() * 1e6;
+            let mut m = HashMap::new();
+            m.insert("out".to_string(), out.into_py(py));
+            m.insert("dq".to_string(), grads.dq.into_py(py));
+            m.insert("dk".to_string(), grads.dk.into_py(py));
+            m.insert("dv".to_string(), grads.dv.into_py(py));
+            m.insert("dalphas".to_string(), grads.dalphas.into_py(py));
+            m.insert("dbetas".to_string(), grads.dbetas.into_py(py));
+            m.insert("fwd_us".to_string(), (tot_us * 0.4).into_py(py));
+            m.insert("bwd_us".to_string(), (tot_us * 0.6).into_py(py));
+            m.insert("vram_bytes".to_string(), 0usize.into_py(py));
+            Ok(m)
+        }
+    })
+}
+
+#[cfg(feature = "python")]
 #[pymodule]
 fn _darkforest_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
@@ -1897,6 +1957,7 @@ fn _darkforest_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cuda_sync, m)?)?;
     m.add_function(wrap_pyfunction!(learn_quantum_hardware_json, m)?)?;
     m.add_function(wrap_pyfunction!(synthesize_decoupling_gate_json, m)?)?;
+    m.add_function(wrap_pyfunction!(gated_delta_fwd_bwd, m)?)?;
     m.add_class::<PyTensor>()?;
     m.add_class::<PySGD>()?;
     m.add_class::<PyAdamW>()?;

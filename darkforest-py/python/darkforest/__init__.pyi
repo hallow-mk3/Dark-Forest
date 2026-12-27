@@ -25,6 +25,18 @@ def synthesize_decoupling_gate_json(
     distortion_decay_r: float,
     epochs: int,
 ) -> str: ...
+def gated_delta_fwd_bwd(
+    q: Sequence[float],
+    k: Sequence[float],
+    v: Sequence[float],
+    alphas: Sequence[float],
+    betas: Sequence[float],
+    dout: Sequence[float],
+    bh: int,
+    seq_len: int,
+    d_head: int,
+    chunk_size: int = 64,
+) -> Dict[str, Any]: ...
 
 class Tensor:
     shape: List[int]
