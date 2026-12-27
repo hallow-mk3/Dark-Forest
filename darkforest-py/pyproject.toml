@@ -23,7 +23,7 @@ classifiers = [
 ]
 
 [tool.maturin]
-features = ["python", "cuda"]
+features = ["python"]
 module-name = "darkforest._darkforest_py"
 python-source = "python"
 manifest-path = "Cargo.toml"
