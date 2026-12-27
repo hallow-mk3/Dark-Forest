@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "darkforest"
-version = "1.1.0"
+version = "1.2.0"
 description = "Deterministic Rust & CUDA engine for production circuit-level Quantum Error Correction (QEC) and static-graph AI runtimes."
 readme = "../README.md"
 requires-python = ">=3.10"

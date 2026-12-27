@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(darkforest_qec VERSION 1.1.0 LANGUAGES C)
+project(darkforest_qec VERSION 1.2.0 LANGUAGES C)
 
 # Expose prebuilt Dark Forest C99 shared library as `darkforest::qec`.
 # Override DARKFOREST_LIB_DIR if linking directly from a Cargo target directory.

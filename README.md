@@ -1,16 +1,16 @@
 # Dark Forest
 
 [![CI](https://github.com/hallow-mk3/Dark-Forest/actions/workflows/ci.yml/badge.svg)](https://github.com/hallow-mk3/Dark-Forest/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/hallow-mk3/Dark-Forest)](https://github.com/hallow-mk3/Dark-Forest/releases/tag/v1.1.0)
+[![Release](https://img.shields.io/github/v/release/hallow-mk3/Dark-Forest)](https://github.com/hallow-mk3/Dark-Forest/releases/tag/v1.2.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **A compiled Rust & CUDA engine uniting Production Circuit-Level QEC, Differentiable Quantum Hardware Physics, and Static-Graph AI.**  
-*Zero Python required. Linkable C99 ABI · Typed Python SDK · Standalone CLI · Cross-platform `v1.1.0` releases (Linux, macOS, Windows).*
+*Zero Python required. Linkable C99 ABI · Typed Python SDK · Standalone CLI · Cross-platform `v1.2.0` releases (Linux, macOS, Windows).*
 
 Dark Forest started as a deterministic, zero-allocator-surprise Rust & CUDA AI training engine (`StaticGPT2`, custom fused attention kernels, `< 12 MB` binary). Today, that same Rust & CUDA core delivers:
 - **Production Circuit-Level QEC**: Compiles arbitrary Stim circuits, performs strictly causal zero-label calibration (`0` logical labels), and matches or beats Google's offline RL-tuned Harmony/Libra decoders across **`270,000` held-out real Google 105Q Willow hardware shots (`d = 3, 5, 7`)** with **64-bit multi-observable decoding**, **exact $\mathbb{F}_2$ Walsh-Hadamard 3/4-body cumulant inversion**, and **bounded-memory streaming**.
 - **Closed-Loop Syndrome-to-Pulse Self-Healing (`DemPhysicsBridge`)**: Unites surface-code stabilizer syndromes directly with exact `4×4` `f64` Heisenberg-adjoint Lindblad TLS inversion and compiles QICK/OPX-ready 14-bit IQ decoupling pulses in **`23.3 µs`**.
-- **Differentiable AI & Long-Context Runtime**: `HybridDeltaLM`, fused `sm_120` shared-memory Delta-Rule scan (`79.3×` faster than PyTorch CUDA), and zero-allocation `StaticGPT2` training.
+- **Differentiable AI & Long-Context Runtime**: **Signed Householder-Gated DeltaNet** (`β ∈ (0, 2)`, $O(1)$-SMEM chunk-checkpointed exact adjoint CUDA kernel, `81.9×–210.7×` faster and up to `8.4×` less VRAM in-VRAM than PyTorch 2.11+cu128, `100%` $4\times$ parity length generalization), `HybridDeltaLM`, fused `sm_120` shared-memory Delta-Rule scan (`79.3×` faster than PyTorch CUDA), and zero-allocation `StaticGPT2` training.
 
 ---
 
@@ -125,26 +125,26 @@ Running `randomized_benchmarking_tls` compiles `{X, Y, H, SX}` in **`20.7 µs/ga
 
 ---
 
-## Quick Install (`v1.1.0` Prebuilt Releases)
+## Quick Install (`v1.2.0` Prebuilt Releases)
 
-Download prebuilt cross-platform **Python wheels (`cp310–cp312`)** and **native C99 SDK + CLI bundles** from [Releases (`v1.1.0`)](https://github.com/hallow-mk3/Dark-Forest/releases/tag/v1.1.0):
+Download prebuilt cross-platform **Python wheels (`cp310–cp312`)** and **native C99 SDK + CLI bundles** from [Releases (`v1.2.0`)](https://github.com/hallow-mk3/Dark-Forest/releases/tag/v1.2.0):
 
 ```bash
 # Python SDK (Linux manylinux x86_64, Python 3.12)
-pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.1.0/darkforest-1.1.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.2.0/darkforest-1.2.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
 
 # Python SDK (macOS Apple Silicon arm64, Python 3.12)
-pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.1.0/darkforest-1.1.0-cp312-cp312-macosx_11_0_arm64.whl
+pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.2.0/darkforest-1.2.0-cp312-cp312-macosx_11_0_arm64.whl
 
 # Python SDK (Windows x64, Python 3.12)
-pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.1.0/darkforest-1.1.0-cp312-cp312-win_amd64.whl
+pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.2.0/darkforest-1.2.0-cp312-cp312-win_amd64.whl
 
 # Reproducible Linux Container (CLI + C99 SDK + Python SDK)
-docker build -t darkforest-qec:1.1.0 .
-docker run --rm darkforest-qec:1.1.0 --version
+docker build -t darkforest-qec:1.2.0 .
+docker run --rm darkforest-qec:1.2.0 --version
 ```
 
-> Also available on `v1.1.0` Releases: `cp310` & `cp311` `manylinux` wheels plus `darkforest-qec-{linux-x86_64.tar.gz, macos-arm64.tar.gz, windows-x86_64.zip}` containing `darkforest_cli`, `libdarkforest_core` / `darkforest_core.dll`, `darkforest_qec.h`, `CMakeLists.txt`, `darkforest_qec.pc.in`, and `SHA256SUMS.txt`.
+> Also available on `v1.2.0` Releases: `cp310` & `cp311` `manylinux` wheels plus `darkforest-qec-{linux-x86_64.tar.gz, macos-arm64.tar.gz, windows-x86_64.zip}` containing `darkforest_cli`, `libdarkforest_core` / `darkforest_core.dll`, `darkforest_qec.h`, `CMakeLists.txt`, `darkforest_qec.pc.in`, and `SHA256SUMS.txt`.
 
 ---
 

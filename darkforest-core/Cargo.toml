@@ -1,6 +1,6 @@
 [package]
 name = "darkforest-core"
-version = "1.1.0"
+version = "1.2.0"
 description = "Deterministic Rust autograd engine for learning the physics of noisy quantum hardware, built on a zero-surprise tensor and CUDA runtime."
 license = "MIT"
 authors = ["Dark Forest contributors"]
