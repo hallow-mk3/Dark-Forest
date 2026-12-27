@@ -1,40 +1,47 @@
 # Dark Forest
 
-**A compiled Rust & CUDA autograd engine uniting AI and Noisy Quantum Hardware Physics.**  
-*Zero Python required. Single native binary. 3.4×–7.1× faster than PyTorch on open-quantum-system dynamics.*
+[![CI](https://github.com/hallow-mk3/Dark-Forest/actions/workflows/ci.yml/badge.svg)](https://github.com/hallow-mk3/Dark-Forest/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hallow-mk3/Dark-Forest)](https://github.com/hallow-mk3/Dark-Forest/releases/tag/v1.1.0)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Dark Forest started as a deterministic, zero-allocator-surprise Rust & CUDA AI training engine (`StaticGPT2`, custom fused attention kernels, `< 12 MB` binary). Today, that same Rust autograd core fuses **neural networks** directly with **differentiable open-quantum-system physics**—enabling neural networks to discover hidden quantum hardware defects and compile noise-immune quantum gates in **20–35 microseconds**.
+**A compiled Rust & CUDA engine uniting Production Circuit-Level QEC, Differentiable Quantum Hardware Physics, and Static-Graph AI.**  
+*Zero Python required. Linkable C99 ABI · Typed Python SDK · Standalone CLI · Cross-platform `v1.1.0` releases (Linux, macOS, Windows).*
+
+Dark Forest started as a deterministic, zero-allocator-surprise Rust & CUDA AI training engine (`StaticGPT2`, custom fused attention kernels, `< 12 MB` binary). Today, that same Rust & CUDA core delivers:
+- **Production Circuit-Level QEC**: Compiles arbitrary Stim circuits, performs strictly causal zero-label calibration (`0` logical labels), and matches or beats Google's offline RL-tuned Harmony/Libra decoders across **`270,000` held-out real Google 105Q Willow hardware shots (`d = 3, 5, 7`)** with **64-bit multi-observable decoding**, **exact $\mathbb{F}_2$ Walsh-Hadamard 3/4-body cumulant inversion**, and **bounded-memory streaming**.
+- **Closed-Loop Syndrome-to-Pulse Self-Healing (`DemPhysicsBridge`)**: Unites surface-code stabilizer syndromes directly with exact `4×4` `f64` Heisenberg-adjoint Lindblad TLS inversion and compiles QICK/OPX-ready 14-bit IQ decoupling pulses in **`23.3 µs`**.
+- **Differentiable AI & Long-Context Runtime**: `HybridDeltaLM`, fused `sm_120` shared-memory Delta-Rule scan (`79.3×` faster than PyTorch CUDA), and zero-allocation `StaticGPT2` training.
 
 ---
 
-## Why Unite AI and Quantum Physics in Rust?
+## Why Unite QEC, Quantum Physics, and AI in Rust?
 
-Modern AI frameworks (PyTorch, JAX) are built around Python dispatch for huge real-valued tensors. When you combine **AI** with **real noisy quantum hardware** (superconducting qubits, oxide TLS defects, cryogenic pulse distortion, finite-shot readout), you need:
+Modern AI frameworks (PyTorch, JAX) are built around Python dispatch for huge real-valued tensors. When you combine **fault-tolerant QEC** and **real noisy quantum hardware** (superconducting qubits, oxide TLS defects, cryogenic pulse distortion, finite-shot readout), you need:
 - **Neural networks + complex-valued Wirtinger autograd on the same tape** so gradients flow seamlessly from quantum density matrices ($\rho$) straight into neural weights ($\phi$).
-- **Near-zero dispatch overhead** on $2^n \times 2^n$ complex density matrices unrolled across dozens of ODE steps.
-- **Deterministic, sub-millisecond deployment** (`~22 KB` JSON checkpoints + a single Rust binary) fast enough to run beside a dilution refrigerator inside a qubit's coherence window.
+- **Near-zero dispatch overhead** on both sparse circuit-level DEM hypergraphs and $2^n \times 2^n$ complex density matrices unrolled across dozens of ODE steps.
+- **Deterministic, sub-millisecond deployment** (single Rust binary, `~1 MB` C99 shared library, `~22 KB` JSON checkpoints) fast enough to run beside a dilution refrigerator inside a qubit's coherence window.
 
 ```text
-                       ┌───────────────────────────────────────────┐
-                       │      Dark Forest Rust + CUDA Core         │
-                       │  Tensor · Value Autograd · AdamW · CUDA   │
-                       └─────────────┬──────────────┬──────────────┘
-                                     │              │
-                 ┌───────────────────▼───┐      ┌───▼────────────────────────┐
-                 │   AI & LLM Runtime    │      │  Quantum Physics Engine    │
-                 │ · StaticGPT2 (CUDA)   │      │ · Complex / Wirtinger Grad │
-                 │ · Fused Attention     │      │ · f64 Heisenberg Adjoint   │
-                 │ · QuantumMLP / LoRA   │      │ · Partial Trace & BLP      │
-                 │ · Zero-alloc training │      │ · SPAM Readout & Shot NLL  │
-                 └───────────────────┬───┘      └───┬────────────────────────┘
-                                     │              │
-                                     └──────┬───────┘
-                                            ▼
-                 ┌──────────────────────────────────────────────────────────┐
-                 │        Hybrid AI × Quantum Hardware Control              │
-                 │  Raw QPU Shots ─▶ Neural Observer ─▶ Neural Compiler     │
-                 │         (25 µs end-to-end · 22.5 KB checkpoint)          │
-                 └──────────────────────────────────────────────────────────┘
+                ┌───────────────────────────────────────────────────────┐
+                │            Dark Forest Rust + CUDA Core               │
+                │    Tensor · Value Autograd · AdamW · RwLock · CUDA    │
+                └──────────┬────────────────┬────────────────┬──────────┘
+                           │                │                │
+         ┌─────────────────▼──┐   ┌─────────▼──────────┐   ┌─▼────────────────────────┐
+         │  AI & LLM Runtime  │   │  Circuit-Level QEC │   │  Quantum Physics Engine  │
+         │ · StaticGPT2       │   │ · Stim DEM Compiler│   │ · Complex/Wirtinger Grad │
+         │ · HybridDeltaLM    │   │ · CSR BP + GPU EM  │   │ · f64 Heisenberg Adjoint │
+         │ · Fused Attention  │   │ · Exact XZ MPS d=3 │   │ · 50Q MPS / TEBD Solver  │
+         │ · Delta-Scan CUDA  │   │ · FE-MWPM + u64 Obs│   │ · Hidden-TLS & AWG Export│
+         └─────────────────┬──┘   └─────────┬──────────┘   └─┬────────────────────────┘
+                           │                │                │
+                           └────────────────┴────────┬───────┘
+                                                     ▼
+                ┌───────────────────────────────────────────────────────┐
+                │       Closed-Loop DemPhysicsBridge & Control SDK      │
+                │   QPU Syndromes ─▶ TLS Inversion ─▶ 23 µs AWG Pulse   │
+                │      CLI  ·  C99 Shared Library  ·  Python SDK        │
+                └───────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -114,40 +121,65 @@ Running `randomized_benchmarking_tls` compiles `{X, Y, H, SX}` in **`20.7 µs/ga
 
 ---
 
+## Quick Install (`v1.1.0` Prebuilt Releases)
+
+Download prebuilt cross-platform **Python wheels (`cp310–cp312`)** and **native C99 SDK + CLI bundles** from [Releases (`v1.1.0`)](https://github.com/hallow-mk3/Dark-Forest/releases/tag/v1.1.0):
+
+```bash
+# Python SDK (Linux manylinux x86_64, Python 3.12)
+pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.1.0/darkforest-1.1.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+
+# Python SDK (macOS Apple Silicon arm64, Python 3.12)
+pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.1.0/darkforest-1.1.0-cp312-cp312-macosx_11_0_arm64.whl
+
+# Python SDK (Windows x64, Python 3.12)
+pip install https://github.com/hallow-mk3/Dark-Forest/releases/download/v1.1.0/darkforest-1.1.0-cp312-cp312-win_amd64.whl
+
+# Reproducible Linux Container (CLI + C99 SDK + Python SDK)
+docker build -t darkforest-qec:1.1.0 .
+docker run --rm darkforest-qec:1.1.0 --version
+```
+
+> Also available on `v1.1.0` Releases: `cp310` & `cp311` `manylinux` wheels plus `darkforest-qec-{linux-x86_64.tar.gz, macos-arm64.tar.gz, windows-x86_64.zip}` containing `darkforest_cli`, `libdarkforest_core` / `darkforest_core.dll`, `darkforest_qec.h`, `CMakeLists.txt`, `darkforest_qec.pc.in`, and `SHA256SUMS.txt`.
+
+---
+
 ## Try It in 60 Seconds
 
 ```bash
 # 1. Verify all 34 Quantum + AI autograd & finite-difference tests
 cargo test --release -p darkforest-core --test quantum_autograd_test
 
-# 2. Closed-Loop Syndrome-to-Pulse Self-Healing QEC (4.15x lower LER, 30.6 µs live pulse heal)
+# 2. Verify all QEC product tests (Stim, CSR BP, exact MPS, multi-obs, C99 FFI, DemPhysicsBridge)
+cargo test --release -p darkforest-core --test qec_product_test
+
+# 3. Closed-Loop Rotated Surface-Code Healing (DemPhysicsBridge: 1.30%/0.62% -> 0.15% LER, 23.3 µs compile)
+cargo run --release -p darkforest-core --bin surface_code_self_healing
+
+# 4. Closed-Loop 5Q Syndrome-to-Pulse Self-Healing QEC (4.15x lower LER, 30.6 µs live pulse heal)
 cargo run --release -p darkforest-core --bin self_healing_qec
 
-# 3. Calibration-Free 3D Space-Time Rotated Surface Code (d=3, R=3, 274 ns/shot exact MWPM)
+# 5. Calibration-Free 3D Space-Time Rotated Surface Code (d=3, R=3, 274 ns/shot exact MWPM)
 cargo run --release -p darkforest-core --bin surface_code_3d_drift
 
-# 4. CUDA Batched f64 Lindblad Adjoint Benchmark (4x4 through 64x64 on GPU)
+# 6. CUDA Batched f64 Lindblad Adjoint Benchmark (4x4 through 64x64 on GPU)
 cargo run --release -p darkforest-core --features cuda --bin bench_quantum_cuda
 
-# 5. 2-Qubit Zero-Shot Neural Entangling Gate Compiler (26 µs CZ under TLS)
+# 7. 2-Qubit Zero-Shot Neural Entangling Gate Compiler (26 µs CZ under TLS)
 cargo run --release -p darkforest-core --bin neural_2q_compiler
 
-# 3. Differentiable Neural QEC Syndrome Decoder under correlated crosstalk
+# 8. Differentiable Neural QEC Syndrome Decoder under correlated crosstalk
 cargo run --release -p darkforest-core --bin neural_qec_decoder
 
-# 2. Non-Markovian Randomized Benchmarking (Universal 4-gate neural compiler, 20.7 µs/gate)
+# 9. Non-Markovian Randomized Benchmarking (Universal 4-gate neural compiler, 20.7 µs/gate)
 cargo run --release -p darkforest-core --bin randomized_benchmarking_tls
 
-# 3. End-to-End Autonomous QPU Stabilizer (raw noisy shots -> decoupled gate in ~30 µs)
+# 10. End-to-End Autonomous QPU Stabilizer & Hidden-TLS Discovery
 cargo run --release -p darkforest-core --bin autonomous_qpu_stabilizer
-
-# 4. Closed-loop Hidden-TLS Discovery & Decoupling (63.3x error reduction)
 cargo run --release -p darkforest-core --bin discover_hidden_tls
 
-# 5. Benchmark Dark Forest vs. PyTorch complex128 autograd
+# 11. Benchmark Dark Forest vs. PyTorch complex128 autograd & IBM Quantum mock bridge
 python benchmark/bench_quantum_vs_pytorch.py
-
-# 6. Connect to IBM Quantum (or test offline with --mock)
 python scripts/ibm_quantum_bridge.py --mock --shots 4000 --gate X
 ```
 
@@ -183,8 +215,9 @@ darkforest_cli qec-bench data/google_willow_d3 --mode realtime
 Building `darkforest-core` emits `darkforest_core.dll` / `darkforest_core.dll.lib` (or `.so` / `.dylib` on Unix) with a panic-safe (`catch_unwind`) C99 ABI including:
 - `df_qec_version`, `df_qec_last_error`
 - `df_qec_decoder_from_stim_file`, `df_qec_decoder_from_stim_str`, `df_qec_decoder_from_dem_json`
-- `df_qec_decoder_calibrate_b8`, `df_qec_decoder_decode_shot`, `df_qec_decoder_decode_shot_soft`, `df_qec_decoder_decode_batch_b8` (zero-clone thread-safe), `df_qec_decoder_save_weights`, `df_qec_decoder_load_weights`
-- `df_qec_stream_from_decoder`, `df_qec_stream_dets_per_round`, `df_qec_stream_push_round`, `df_qec_stream_flush`, `df_qec_stream_reset`, `df_qec_stream_free`
+- `df_qec_decoder_num_detectors`, `df_qec_decoder_bytes_per_shot`, `df_qec_decoder_num_observables`, `df_qec_decoder_memory_bytes`
+- `df_qec_decoder_calibrate_b8`, `df_qec_decoder_decode_shot`, `df_qec_decoder_decode_shot_soft`, `df_qec_decoder_decode_shot_multi`, `df_qec_decoder_decode_batch_b8` (zero-clone thread-safe), `df_qec_decoder_save_weights`, `df_qec_decoder_load_weights`
+- `df_qec_stream_from_decoder`, `df_qec_stream_dets_per_round`, `df_qec_stream_memory_bytes`, `df_qec_stream_push_round`, `df_qec_stream_flush`, `df_qec_stream_reset`, `df_qec_stream_free`
 
 See [c_qec_smoke.c](darkforest-core/examples/c_qec_smoke.c) for a complete standalone C99 integration example.
 
@@ -228,22 +261,24 @@ tail = stream.flush()
 
 | Path | What's Inside |
 |---|---|
-| `darkforest-core/src/quantum/` | Complex/Wirtinger autograd, `f64` Heisenberg adjoints, partial trace & BLP witness, Bowdrey 1Q & Pauli-basis 2Q fidelity, cryogenic FIR distortion, SPAM readout, FIM active experiment design, `NeuralQuantumController`, `AutonomousQPUStabilizer`, `UniversalGateCompiler` |
-| `darkforest-core/src/{autograd,tensor,nn,engine}` | Deterministic Rust autograd engine, `AdamW`/`SGD`, `StaticGPT2`, LoRA, paged KV-cache |
-| `darkforest-cuda/` | Custom CUDA kernels (fused attention, matmul, layernorm, quantization) |
-| `darkforest-py/` | PyO3 Python bindings (`learn_quantum_hardware_json`, `synthesize_decoupling_gate_json`, `PyTensor`, `PyEngine`) |
+| `darkforest-core/src/quantum/` | Production QEC (`stim_dem`, `hypergraph_decoder` CSR BP + Free-Energy MWPM + Walsh-Hadamard 3/4-body cumulants + multi-observable `u64`, `joint_mps`, `blossom_mwpm`, `streaming_qec`, `qec_ffi`), closed-loop `dem_physics_bridge`, `f64` Heisenberg Lindblad adjoints, `mps_tebd` (50Q), hidden-TLS discovery, `NeuralQuantumController`, `Neural2QGateCompiler`, `hardware_export` |
+| `darkforest-core/include/darkforest_qec.h` | Panic-safe C99 ABI header (`CMakeLists.txt`, `darkforest_qec.pc.in`, `examples/c_qec_smoke.c`) |
+| `darkforest-core/src/{autograd,tensor,nn,engine,cluster}` | `RwLock`-synchronized strided `Tensor`, tape autograd, `AdamW`/`SGD`, `StaticGPT2`, `HybridDeltaLM`, LoRA, token-authenticated `TcpTransport` |
+| `darkforest-cuda/` | Custom CUDA kernels (`qec_bp.cu`, `quantum_adjoint.cu`, `delta_scan.cu`, `attention_fused.cu`, `matmul.cu`, `elementwise.cu`, `quantization.cu`) |
+| `darkforest-py/` | PyO3 Python SDK (`CircuitDem`, `QecDecoder`, `StreamingQecDecoder`, `StaticGPT2`, `Tensor`, quantum physics APIs) with PEP 561 `.pyi` stubs & `pytest` suite |
+| `Dockerfile` & `.github/workflows/` | Multi-stage Linux container, 3-OS CI matrix (`ci.yml`), and automated cross-platform wheels + native SDK releases (`release.yml`) |
 | `scripts/ibm_quantum_bridge.py` | Ready-to-run Qiskit Runtime `SamplerV2` bridge for real IBM Quantum QPUs |
-| `docs/QUANTUM_PAPER.md` | Mathematical derivations (Heisenberg RK4 adjoint, partial trace VJP, Bowdrey/Pauli fidelity) & full empirical tables |
+| `docs/` | [DARK_FOREST_QEC_PAPER.md](docs/DARK_FOREST_QEC_PAPER.md), [QUANTUM_PAPER.md](docs/QUANTUM_PAPER.md), [AUDIT_REPORT.md](docs/AUDIT_REPORT.md) |
 
 ---
 
 ## Contributing
 
 We welcome Rust systems engineers, ML researchers, and quantum physicists! See [CONTRIBUTING.md](CONTRIBUTING.md) for high-impact open issues, including:
-- **CUDA batched `f64`/`f32` Lindblad adjoint kernels** for 5–7 qubit chip patches
-- **Real IBM Quantum / IQM hardware datasets** demonstrating live BLP backflow and neural pulse decoupling
-- **2-qubit Universal Neural Compiler** (`CZ` / `CNOT` / `iSWAP` under spectator TLS + $ZZ$ crosstalk)
-- **bf16 / mixed-precision & tensor-core attention** for the `StaticGPT2` AI runtime
+- **Live dilution-refrigerator / QPU closed-loop validation** of `DemPhysicsBridge`, BLP backflow discovery, and microsecond neural pulse decoupling
+- **GPU-accelerated parallel Blossom / Union-Find MWPM** for sub-microsecond decoding at `d >= 9`
+- **QLDPC & color-code Stim circuit benchmarks** exercising multi-observable (`u64`) decoding and Walsh-Hadamard cumulant calibration
+- **Automated PyPI Trusted Publishing** alongside the existing GitHub Release wheels
 
 ---
 
