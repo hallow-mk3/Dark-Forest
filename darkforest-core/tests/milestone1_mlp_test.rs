@@ -6,9 +6,33 @@
 use darkforest_core::nn::{TapeAdamW, TapeMLP, TapeSGD};
 use darkforest_core::tensor::Tensor;
 
+fn deterministic_mlp(sizes: &[usize], mut seed: u64) -> TapeMLP {
+    let mut next_u01 = || -> f32 {
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z = z ^ (z >> 31);
+        (z as u32) as f32 / (u32::MAX as f32)
+    };
+
+    let mut weights = Vec::with_capacity(sizes.len() - 1);
+    let mut biases = Vec::with_capacity(sizes.len() - 1);
+    for w in sizes.windows(2) {
+        let (fan_in, fan_out) = (w[0], w[1]);
+        let bound = (1.0_f32 / fan_in as f32).sqrt();
+        let w_data: Vec<f32> = (0..fan_in * fan_out)
+            .map(|_| (next_u01() * 2.0 - 1.0) * bound)
+            .collect();
+        weights.push(w_data);
+        biases.push(vec![0.0_f32; fan_out]);
+    }
+    TapeMLP::from_data(sizes, weights, biases).expect("Failed to initialize MLP")
+}
+
 #[test]
 fn test_milestone1_mlp_sgd_convergence() {
-    let mlp = TapeMLP::new(&[8, 16, 8, 4]).expect("Failed to initialize MLP");
+    let mlp = deterministic_mlp(&[8, 16, 8, 4], 0x5EED_0001);
     let mut sgd = TapeSGD::new(0.2, 0.9, 0.0);
     let params = mlp.parameters();
 
@@ -48,7 +72,7 @@ fn test_milestone1_mlp_sgd_convergence() {
 
 #[test]
 fn test_milestone1_mlp_adamw_convergence() {
-    let mlp = TapeMLP::new(&[8, 16, 8, 4]).expect("Failed to initialize MLP");
+    let mlp = deterministic_mlp(&[8, 16, 8, 4], 0x5EED_0002);
     let mut adamw = TapeAdamW::default_lr(0.02);
     let params = mlp.parameters();
 
