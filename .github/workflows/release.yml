@@ -10,49 +10,24 @@ permissions:
   contents: write
 
 jobs:
-  wheels:
-    name: Build Python Wheel (${{ matrix.os }})
+  build:
+    name: Build Wheels & Native SDK (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            args: --release --manifest-path darkforest-py/Cargo.toml --features python -i python3.10 python3.11 python3.12 --out dist/wheels
+            maturin_args: --release --manifest-path darkforest-py/Cargo.toml --features python -i python3.10 python3.11 python3.12 --out dist/wheels
             manylinux: auto
-          - os: macos-latest
-            args: --release --manifest-path darkforest-py/Cargo.toml --features python -i python --out dist/wheels
-            manylinux: ""
-          - os: windows-latest
-            args: --release --manifest-path darkforest-py/Cargo.toml --features python -i python --out dist/wheels
-            manylinux: ""
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: PyO3/maturin-action@v1
-        with:
-          command: build
-          args: ${{ matrix.args }}
-          manylinux: ${{ matrix.manylinux }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheels-${{ matrix.os }}
-          path: dist/wheels/*.whl
-
-  native-sdk:
-    name: Build Native C99 SDK & CLI (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
             archive: darkforest-qec-linux-x86_64.tar.gz
           - os: macos-latest
+            maturin_args: --release --manifest-path darkforest-py/Cargo.toml --features python -i python --out dist/wheels
+            manylinux: ""
             archive: darkforest-qec-macos-arm64.tar.gz
           - os: windows-latest
+            maturin_args: --release --manifest-path darkforest-py/Cargo.toml --features python -i python --out dist/wheels
+            manylinux: ""
             archive: darkforest-qec-windows-x86_64.zip
     steps:
       - uses: actions/checkout@v4
@@ -60,15 +35,11 @@ jobs:
       - name: Configure MSVC developer environment (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
-      - name: Set up Python 3.12 (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Python test dependencies (Windows)
-        if: runner.os == 'Windows'
-        run: python -m pip install --upgrade pip pytest numpy
-      - name: Build release shared library and CLI
+      - name: Build release shared library and CLI (Unix)
+        if: runner.os != 'Windows'
         run: |
           cargo build --release -p darkforest-core --lib
           cargo build --release -p darkforest-core --bin darkforest_cli
@@ -84,6 +55,15 @@ jobs:
           cp target/release/darkforest_cli pkg/bin/
           (cd pkg && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
           tar -czf "${{ matrix.archive }}" -C pkg .
+      - name: Build Python Wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          args: ${{ matrix.maturin_args }}
+          manylinux: ${{ matrix.manylinux }}
+      - name: Install Python test dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pip install --upgrade pip pytest numpy
       - name: Package Windows bundle
         if: runner.os == 'Windows'
         shell: pwsh
@@ -92,12 +72,16 @@ jobs:
           Compress-Archive -Force -Path dist/darkforest-qec-1.2.0-win64/* -DestinationPath "${{ matrix.archive }}"
       - uses: actions/upload-artifact@v4
         with:
+          name: wheels-${{ matrix.os }}
+          path: dist/wheels/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
           name: native-${{ matrix.os }}
           path: ${{ matrix.archive }}
 
   publish:
     name: Publish GitHub Release
-    needs: [wheels, native-sdk]
+    needs: [build]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
