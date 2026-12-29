@@ -45,6 +45,11 @@ cuda_sync = _darkforest_py.cuda_sync
 learn_quantum_hardware_json = _darkforest_py.learn_quantum_hardware_json
 synthesize_decoupling_gate_json = _darkforest_py.synthesize_decoupling_gate_json
 gated_delta_fwd_bwd = _darkforest_py.gated_delta_fwd_bwd
+gated_delta_wy_fwd_bwd = _darkforest_py.gated_delta_wy_fwd_bwd
+gated_delta_wy_fwd_pooled = _darkforest_py.gated_delta_wy_fwd_pooled
+gated_delta_wy_bwd_pooled = _darkforest_py.gated_delta_wy_bwd_pooled
+gated_delta_wy_release_slot = _darkforest_py.gated_delta_wy_release_slot
+gated_delta_wy_release_pool = _darkforest_py.gated_delta_wy_release_pool
 Tensor = getattr(_darkforest_py, "Tensor", None)
 SGD = getattr(_darkforest_py, "SGD", None)
 AdamW = getattr(_darkforest_py, "AdamW", None)
@@ -87,6 +92,11 @@ __all__ = [
     "learn_quantum_hardware_json",
     "synthesize_decoupling_gate_json",
     "gated_delta_fwd_bwd",
+    "gated_delta_wy_fwd_bwd",
+    "gated_delta_wy_fwd_pooled",
+    "gated_delta_wy_bwd_pooled",
+    "gated_delta_wy_release_slot",
+    "gated_delta_wy_release_pool",
     "Tensor",
     "SGD",
     "AdamW",

@@ -53,7 +53,11 @@ pub fn cuda_sync() -> anyhow::Result<()> {
 pub type CudaEventTimer = darkforest_cuda::CudaEventTimer;
 
 #[cfg(feature = "cuda")]
-pub use darkforest_cuda::kernels::{cuda_gated_delta_fwd_bwd_host, GatedDeltaCudaResult};
+pub use darkforest_cuda::kernels::{
+    cuda_gated_delta_fwd_bwd_host, cuda_gated_delta_wy_bwd_dev, cuda_gated_delta_wy_bwd_pooled,
+    cuda_gated_delta_wy_fwd_bwd_host, cuda_gated_delta_wy_fwd_dev, cuda_gated_delta_wy_fwd_pooled,
+    cuda_gated_delta_wy_release_pool, cuda_gated_delta_wy_release_slot, GatedDeltaCudaResult,
+};
 
 #[cfg(all(test, feature = "cuda"))]
 mod cuda_tests {

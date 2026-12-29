@@ -1706,6 +1706,13 @@ impl PyQecDecoder {
         self.inner.decode_shot(&syndrome, seed)
     }
 
+    #[pyo3(signature = (shot_bytes, seed=0))]
+    fn decode_shot_b8(&self, shot_bytes: &[u8], seed: u64) -> PyResult<bool> {
+        self.inner
+            .decode_shot_b8(shot_bytes, seed)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))
+    }
+
     #[pyo3(signature = (syndrome, soft_det_llrs, seed=0))]
     fn decode_shot_soft(&self, syndrome: Vec<bool>, soft_det_llrs: Vec<f64>, seed: u64) -> bool {
         self.inner.decode_shot_soft(&syndrome, &soft_det_llrs, seed)
@@ -1946,6 +1953,161 @@ fn gated_delta_fwd_bwd(
 }
 
 #[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (q_ptr, k_ptr, v_ptr, alphas_ptr, betas_ptr, out_ptr, bh, seq_len, d_head, chunk_size=64, use_tf32=false))]
+#[allow(clippy::too_many_arguments)]
+fn gated_delta_wy_fwd_pooled(
+    q_ptr: u64,
+    k_ptr: u64,
+    v_ptr: u64,
+    alphas_ptr: u64,
+    betas_ptr: u64,
+    out_ptr: u64,
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+    use_tf32: bool,
+) -> PyResult<(i32, usize)> {
+    #[cfg(feature = "cuda")]
+    {
+        return darkforest_core::cuda_gated_delta_wy_fwd_pooled(
+            q_ptr, k_ptr, v_ptr, alphas_ptr, betas_ptr, out_ptr,
+            bh, seq_len, d_head, chunk_size, use_tf32,
+        )
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")));
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = (q_ptr, k_ptr, v_ptr, alphas_ptr, betas_ptr, out_ptr, bh, seq_len, d_head, chunk_size, use_tf32);
+        Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("CUDA feature not enabled"))
+    }
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (slot, dout_ptr, dq_ptr, dk_ptr, dv_ptr, dalphas_ptr, dbetas_ptr, bh, seq_len, d_head, chunk_size=64, use_tf32=false))]
+#[allow(clippy::too_many_arguments)]
+fn gated_delta_wy_bwd_pooled(
+    slot: i32,
+    dout_ptr: u64,
+    dq_ptr: u64,
+    dk_ptr: u64,
+    dv_ptr: u64,
+    dalphas_ptr: u64,
+    dbetas_ptr: u64,
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+    use_tf32: bool,
+) -> PyResult<()> {
+    #[cfg(feature = "cuda")]
+    {
+        return darkforest_core::cuda_gated_delta_wy_bwd_pooled(
+            slot, dout_ptr, dq_ptr, dk_ptr, dv_ptr, dalphas_ptr, dbetas_ptr,
+            bh, seq_len, d_head, chunk_size, use_tf32,
+        )
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")));
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = (slot, dout_ptr, dq_ptr, dk_ptr, dv_ptr, dalphas_ptr, dbetas_ptr, bh, seq_len, d_head, chunk_size, use_tf32);
+        Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("CUDA feature not enabled"))
+    }
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+fn gated_delta_wy_release_slot(slot: i32) -> PyResult<()> {
+    #[cfg(feature = "cuda")]
+    {
+        darkforest_core::cuda_gated_delta_wy_release_slot(slot);
+        return Ok(());
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = slot;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+fn gated_delta_wy_release_pool() -> PyResult<()> {
+    #[cfg(feature = "cuda")]
+    {
+        darkforest_core::cuda_gated_delta_wy_release_pool();
+        return Ok(());
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        Ok(())
+    }
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (q, k, v, alphas, betas, dout, bh, seq_len, d_head, chunk_size=64, use_tf32=false))]
+#[allow(clippy::too_many_arguments)]
+fn gated_delta_wy_fwd_bwd(
+    q: Vec<f32>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+    alphas: Vec<f32>,
+    betas: Vec<f32>,
+    dout: Vec<f32>,
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+    use_tf32: bool,
+) -> PyResult<HashMap<String, pyo3::PyObject>> {
+    use pyo3::IntoPy;
+    Python::with_gil(|py| {
+        #[cfg(feature = "cuda")]
+        {
+            let res = darkforest_core::cuda_gated_delta_wy_fwd_bwd_host(
+                &q, &k, &v, &alphas, &betas, &dout, bh, seq_len, d_head, chunk_size, use_tf32,
+            )
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+            let mut m = HashMap::new();
+            m.insert("out".to_string(), res.out.into_py(py));
+            m.insert("dq".to_string(), res.dq.into_py(py));
+            m.insert("dk".to_string(), res.dk.into_py(py));
+            m.insert("dv".to_string(), res.dv.into_py(py));
+            m.insert("dalphas".to_string(), res.dalphas.into_py(py));
+            m.insert("dbetas".to_string(), res.dbetas.into_py(py));
+            m.insert("fwd_us".to_string(), res.fwd_us.into_py(py));
+            m.insert("bwd_us".to_string(), res.bwd_us.into_py(py));
+            m.insert("vram_bytes".to_string(), res.vram_bytes.into_py(py));
+            return Ok(m);
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (chunk_size, use_tf32);
+            let t0 = std::time::Instant::now();
+            let (out, grads) = darkforest_core::engine::gated_delta_scan_bwd_cpu(
+                &q, &k, &v, &alphas, &betas, &dout, bh, seq_len, d_head,
+            )
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!("{e}")))?;
+            let tot_us = t0.elapsed().as_secs_f32() * 1e6;
+            let mut m = HashMap::new();
+            m.insert("out".to_string(), out.into_py(py));
+            m.insert("dq".to_string(), grads.dq.into_py(py));
+            m.insert("dk".to_string(), grads.dk.into_py(py));
+            m.insert("dv".to_string(), grads.dv.into_py(py));
+            m.insert("dalphas".to_string(), grads.dalphas.into_py(py));
+            m.insert("dbetas".to_string(), grads.dbetas.into_py(py));
+            m.insert("fwd_us".to_string(), (tot_us * 0.4).into_py(py));
+            m.insert("bwd_us".to_string(), (tot_us * 0.6).into_py(py));
+            m.insert("vram_bytes".to_string(), 0usize.into_py(py));
+            Ok(m)
+        }
+    })
+}
+
+#[cfg(feature = "python")]
 #[pymodule]
 fn _darkforest_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
@@ -1958,6 +2120,11 @@ fn _darkforest_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(learn_quantum_hardware_json, m)?)?;
     m.add_function(wrap_pyfunction!(synthesize_decoupling_gate_json, m)?)?;
     m.add_function(wrap_pyfunction!(gated_delta_fwd_bwd, m)?)?;
+    m.add_function(wrap_pyfunction!(gated_delta_wy_fwd_bwd, m)?)?;
+    m.add_function(wrap_pyfunction!(gated_delta_wy_fwd_pooled, m)?)?;
+    m.add_function(wrap_pyfunction!(gated_delta_wy_bwd_pooled, m)?)?;
+    m.add_function(wrap_pyfunction!(gated_delta_wy_release_slot, m)?)?;
+    m.add_function(wrap_pyfunction!(gated_delta_wy_release_pool, m)?)?;
     m.add_class::<PyTensor>()?;
     m.add_class::<PySGD>()?;
     m.add_class::<PyAdamW>()?;

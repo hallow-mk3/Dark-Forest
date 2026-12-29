@@ -189,6 +189,7 @@ fn main() {
         "quantum_adjoint.cu",
         "delta_scan.cu",
         "gated_delta_scan.cu",
+        "gated_delta_wy.cu",
         "qec_bp.cu",
     ];
 

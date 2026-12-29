@@ -1,0 +1,14 @@
+{
+  "darkforest_version": "1.2.0",
+  "darkforest_reported": {
+    "gate_name": "X",
+    "dt": 0.15,
+    "slices": 16,
+    "average_gate_fidelity": 0.9798514,
+    "distortion_decay_r": 0.0
+  },
+  "scipy_coherent_overlap": 0.979097,
+  "scipy_lindblad_bowdrey_fidelity": 0.979893,
+  "qasm_path": "C:\\Users\\hallo\\Flow-Space\\Dev\\ML\\dark forest\\benchmark\\results\\dem_bridge_tls_probe.qasm",
+  "ibm_submitted": false
+}

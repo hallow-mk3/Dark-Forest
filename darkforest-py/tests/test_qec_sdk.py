@@ -218,3 +218,69 @@ def test_gated_delta_householder_fwd_bwd():
         arr = np.array(res[key], dtype=np.float32)
         assert arr.shape == (bh * t_len,)
         assert np.all(np.isfinite(arr))
+
+
+def test_gated_delta_wy_pytorch_autograd_parity():
+    import darkforest
+    if not darkforest.has_cuda():
+        pytest.skip("CUDA not enabled")
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA GPU not available")
+    from darkforest.torch_ops import householder_delta_net, release_wy_pool
+
+    torch.manual_seed(42)
+    bh, t_len, d, chunk_size = 4, 130, 32, 32
+    q0 = torch.randn(bh, t_len, d, device="cuda", dtype=torch.float32)
+    k0 = torch.randn(bh, t_len, d, device="cuda", dtype=torch.float32)
+    v0 = torch.randn(bh, t_len, d, device="cuda", dtype=torch.float32)
+    a0 = (0.72 + 0.25 * torch.rand(bh, t_len, device="cuda", dtype=torch.float32))
+    b0 = (0.10 + 1.85 * torch.rand(bh, t_len, device="cuda", dtype=torch.float32))
+    dout = torch.randn(bh, t_len, d, device="cuda", dtype=torch.float32)
+
+    # Dark Forest 2-step stacked WY autograd (tests pooled multi-layer safety)
+    q1 = q0.clone().requires_grad_(True)
+    k1 = k0.clone().requires_grad_(True)
+    v1 = v0.clone().requires_grad_(True)
+    a1 = a0.clone().requires_grad_(True)
+    b1 = b0.clone().requires_grad_(True)
+    y1 = householder_delta_net(q1, k1, v1, a1, b1, chunk_size=chunk_size, use_tf32=False)
+    y2 = householder_delta_net(q1, k1, y1, a1, b1, chunk_size=chunk_size, use_tf32=False)
+    (y2 * dout).sum().backward()
+
+    # Exact PyTorch reference recurrence
+    def ref_scan(q, k, v, a, b):
+        qn = q * torch.rsqrt((q * q).sum(dim=-1, keepdim=True) + 1e-5)
+        kn = k * torch.rsqrt((k * k).sum(dim=-1, keepdim=True) + 1e-5)
+        m = torch.zeros(bh, d, d, device="cuda", dtype=torch.float32)
+        outs = []
+        for t in range(t_len):
+            qt, kt, vt = qn[:, t, :], kn[:, t, :], v[:, t, :]
+            at = a[:, t].unsqueeze(-1)
+            bt = b[:, t].unsqueeze(-1)
+            outs.append(torch.einsum("bd,bde->be", qt, m))
+            pred = torch.einsum("bd,bde->be", kt, m)
+            err = vt - at * pred
+            m = at.unsqueeze(-1) * m + torch.einsum("bd,be->bde", kt, bt * err)
+        return torch.stack(outs, dim=1)
+
+    q2 = q0.clone().requires_grad_(True)
+    k2 = k0.clone().requires_grad_(True)
+    v2 = v0.clone().requires_grad_(True)
+    a2 = a0.clone().requires_grad_(True)
+    b2 = b0.clone().requires_grad_(True)
+    r1 = ref_scan(q2, k2, v2, a2, b2)
+    r2 = ref_scan(q2, k2, r1, a2, b2)
+    (r2 * dout).sum().backward()
+
+    for name, g1, g2 in [
+        ("out", y2, r2),
+        ("dq", q1.grad, q2.grad),
+        ("dk", k1.grad, k2.grad),
+        ("dv", v1.grad, v2.grad),
+        ("da", a1.grad, a2.grad),
+        ("db", b1.grad, b2.grad),
+    ]:
+        err = (g1 - g2).abs().max().item()
+        assert err < 2e-4, f"{name} max abs err too high: {err:.2e}"
+    release_wy_pool()

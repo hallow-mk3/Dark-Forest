@@ -1,0 +1,271 @@
+{
+  "darkforest_version": "1.2.0",
+  "pymatching_version": "2.4.0",
+  "ldpc_version": "3.0.0",
+  "stim_version": "1.16.0",
+  "willow": {
+    "d3": {
+      "distance": 3,
+      "n_det": 240,
+      "n_cal": 25000,
+      "n_eval": 25000,
+      "google_harmony_rl": {
+        "ler": 0.20428
+      },
+      "google_libra_rl": {
+        "ler": 0.20148
+      },
+      "google_corr_matching_rl": {
+        "ler": 0.20416
+      },
+      "google_harmony_si1000": {
+        "ler": 0.19664
+      },
+      "darkforest_realtime": {
+        "ler": 0.18608,
+        "cal_ms": 25.35,
+        "batch_us_per_shot": 51.28
+      },
+      "darkforest_max": {
+        "ler": 0.17684,
+        "cal_ms": 37.04,
+        "batch_us_per_shot": 70.0
+      },
+      "pymatching_2_4_si1000": {
+        "ler": 0.23468,
+        "batch_us_per_shot": 4.77
+      },
+      "ldpc_3_0_bposd_si1000": {
+        "ler": 0.2093,
+        "n_eval": 10000,
+        "batch_us_per_shot": 5.74
+      }
+    },
+    "d5": {
+      "distance": 5,
+      "n_det": 720,
+      "n_cal": 25000,
+      "n_eval": 25000,
+      "google_harmony_rl": {
+        "ler": 0.0942
+      },
+      "google_libra_rl": {
+        "ler": 0.09196
+      },
+      "google_corr_matching_rl": {
+        "ler": 0.10488
+      },
+      "google_harmony_si1000": {
+        "ler": 0.10168
+      },
+      "darkforest_realtime": {
+        "ler": 0.09644,
+        "cal_ms": 114.63,
+        "batch_us_per_shot": 254.14
+      },
+      "darkforest_max": {
+        "ler": 0.09412,
+        "cal_ms": 98.08,
+        "batch_us_per_shot": 1070.26
+      },
+      "pymatching_2_4_si1000": {
+        "ler": 0.17272,
+        "batch_us_per_shot": 21.15
+      },
+      "ldpc_3_0_bposd_si1000": {
+        "ler": 0.1282,
+        "n_eval": 10000,
+        "batch_us_per_shot": 28.8
+      }
+    },
+    "d7": {
+      "distance": 7,
+      "n_det": 1440,
+      "n_cal": 25000,
+      "n_eval": 25000,
+      "google_harmony_rl": {
+        "ler": 0.05708
+      },
+      "google_libra_rl": {
+        "ler": 0.05312
+      },
+      "google_corr_matching_rl": {
+        "ler": 0.0668
+      },
+      "google_harmony_si1000": {
+        "ler": 0.059
+      },
+      "darkforest_realtime": {
+        "ler": 0.05824,
+        "cal_ms": 208.01,
+        "batch_us_per_shot": 745.71
+      },
+      "darkforest_max": {
+        "ler": 0.05576,
+        "cal_ms": 275.48,
+        "batch_us_per_shot": 3876.94
+      },
+      "pymatching_2_4_si1000": {
+        "ler": 0.12956,
+        "batch_us_per_shot": 42.52
+      },
+      "ldpc_3_0_bposd_si1000": {
+        "ler": 0.0891,
+        "n_eval": 10000,
+        "batch_us_per_shot": 329.91
+      }
+    }
+  },
+  "scaling": [
+    {
+      "distance": 3,
+      "rounds": 3,
+      "n_det": 24,
+      "n_shots": 2000,
+      "df_ler": 0.0065,
+      "df_us_per_round": {
+        "mean": 6.066,
+        "p50": 0.067,
+        "p95": 27.577,
+        "p99": 31.404,
+        "p99_9": 81.806
+      },
+      "pm_ler": 0.006,
+      "pm_us_per_round": {
+        "mean": 1.602,
+        "p50": 1.467,
+        "p95": 1.8,
+        "p99": 2.734,
+        "p99_9": 16.356
+      },
+      "bp_ler": 0.005,
+      "bp_us_per_round": {
+        "mean": 0.445,
+        "p50": 0.133,
+        "p95": 0.802,
+        "p99": 7.067,
+        "p99_9": 7.793
+      }
+    },
+    {
+      "distance": 5,
+      "rounds": 5,
+      "n_det": 120,
+      "n_shots": 2000,
+      "df_ler": 0.003,
+      "df_us_per_round": {
+        "mean": 62.652,
+        "p50": 42.57,
+        "p95": 154.045,
+        "p99": 166.912,
+        "p99_9": 191.053
+      },
+      "pm_ler": 0.0045,
+      "pm_us_per_round": {
+        "mean": 1.109,
+        "p50": 1.02,
+        "p95": 1.643,
+        "p99": 2.042,
+        "p99_9": 4.427
+      },
+      "bp_ler": 0.0035,
+      "bp_us_per_round": {
+        "mean": 3.179,
+        "p50": 1.6,
+        "p95": 18.04,
+        "p99": 25.142,
+        "p99_9": 60.181
+      }
+    },
+    {
+      "distance": 7,
+      "rounds": 7,
+      "n_det": 336,
+      "n_shots": 2000,
+      "df_ler": 0.0005,
+      "df_us_per_round": {
+        "mean": 233.608,
+        "p50": 264.457,
+        "p95": 392.044,
+        "p99": 428.878,
+        "p99_9": 778.448
+      },
+      "pm_ler": 0.0025,
+      "pm_us_per_round": {
+        "mean": 1.238,
+        "p50": 1.129,
+        "p95": 2.043,
+        "p99": 2.73,
+        "p99_9": 4.898
+      },
+      "bp_ler": 0.0,
+      "bp_us_per_round": {
+        "mean": 14.326,
+        "p50": 5.329,
+        "p95": 55.318,
+        "p99": 60.917,
+        "p99_9": 76.504
+      }
+    },
+    {
+      "distance": 9,
+      "rounds": 9,
+      "n_det": 720,
+      "n_shots": 1000,
+      "df_ler": 0.0,
+      "df_us_per_round": {
+        "mean": 475.439,
+        "p50": 490.789,
+        "p95": 656.254,
+        "p99": 737.464,
+        "p99_9": 893.879
+      },
+      "pm_ler": 0.0,
+      "pm_us_per_round": {
+        "mean": 1.386,
+        "p50": 1.256,
+        "p95": 2.334,
+        "p99": 3.236,
+        "p99_9": 7.848
+      },
+      "bp_ler": 0.001,
+      "bp_us_per_round": {
+        "mean": 41.065,
+        "p50": 16.611,
+        "p95": 101.485,
+        "p99": 116.044,
+        "p99_9": 165.059
+      }
+    },
+    {
+      "distance": 11,
+      "rounds": 11,
+      "n_det": 1320,
+      "n_shots": 1000,
+      "df_ler": 0.0,
+      "df_us_per_round": {
+        "mean": 1051.837,
+        "p50": 1040.927,
+        "p95": 1340.657,
+        "p99": 1497.175,
+        "p99_9": 1550.565
+      },
+      "pm_ler": 0.0,
+      "pm_us_per_round": {
+        "mean": 2.397,
+        "p50": 2.264,
+        "p95": 3.614,
+        "p99": 4.875,
+        "p99_9": 6.37
+      },
+      "bp_ler": 0.0,
+      "bp_us_per_round": {
+        "mean": 91.682,
+        "p50": 85.323,
+        "p95": 161.732,
+        "p99": 197.166,
+        "p99_9": 282.804
+      }
+    }
+  ]
+}

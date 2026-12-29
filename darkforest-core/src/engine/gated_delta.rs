@@ -661,4 +661,44 @@ mod tests {
             "CUDA vs CPU parity mismatch: out={e_out:.2e} dq={e_dq:.2e} dk={e_dk:.2e} dv={e_dv:.2e} da={e_da:.2e} db={e_db:.2e}"
         );
     }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_gated_delta_wy_matches_cpu_exact() {
+        for &(bh, t, d, chunk_size) in &[(4usize, 200usize, 32usize, 32usize), (4, 128, 64, 64)] {
+            let q = rand_vec(bh * t * d, 111 + d as u64, 0.9);
+            let k = rand_vec(bh * t * d, 222 + d as u64, 0.9);
+            let v = rand_vec(bh * t * d, 333 + d as u64, 0.9);
+            let alphas: Vec<f32> = rand_vec(bh * t, 444 + d as u64, 1.0)
+                .into_iter()
+                .map(|x| 0.70 + 0.28 * (0.5 * (x + 1.0)))
+                .collect();
+            let betas: Vec<f32> = rand_vec(bh * t, 555 + d as u64, 1.0)
+                .into_iter()
+                .map(|x| 0.10 + 1.85 * (0.5 * (x + 1.0)))
+                .collect();
+            let dout = rand_vec(bh * t * d, 666 + d as u64, 0.5);
+
+            let (cpu_out, cpu_g) =
+                gated_delta_scan_bwd_cpu(&q, &k, &v, &alphas, &betas, &dout, bh, t, d).unwrap();
+            let wy = darkforest_cuda::kernels::cuda_gated_delta_wy_fwd_bwd_host(
+                &q, &k, &v, &alphas, &betas, &dout, bh, t, d, chunk_size, false,
+            )
+            .expect("CUDA WY gated_delta failed");
+
+            let max_diff = |a: &[f32], b: &[f32]| -> f32 {
+                a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+            };
+            let e_out = max_diff(&cpu_out, &wy.out);
+            let e_dq = max_diff(&cpu_g.dq, &wy.dq);
+            let e_dk = max_diff(&cpu_g.dk, &wy.dk);
+            let e_dv = max_diff(&cpu_g.dv, &wy.dv);
+            let e_da = max_diff(&cpu_g.dalphas, &wy.dalphas);
+            let e_db = max_diff(&cpu_g.dbetas, &wy.dbetas);
+            assert!(
+                e_out < 1e-4 && e_dq < 1e-4 && e_dk < 1e-4 && e_dv < 1e-4 && e_da < 1e-4 && e_db < 1e-4,
+                "WY vs CPU mismatch (BH={bh}, T={t}, D={d}, C={chunk_size}): out={e_out:.2e} dq={e_dq:.2e} dk={e_dk:.2e} dv={e_dv:.2e} da={e_da:.2e} db={e_db:.2e}"
+            );
+        }
+    }
 }

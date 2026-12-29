@@ -2290,3 +2290,375 @@ pub fn cuda_gated_delta_fwd_bwd_host(
         Err(anyhow::Error::msg("CUDA kernels not compiled"))
     }
 }
+
+/// Zero-copy Chunkwise WY + cuBLAS Tensor-Core Signed Householder-Gated DeltaNet forward (device pointers).
+/// Returns reusable workspace size in bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_gated_delta_wy_fwd_dev(
+    q_ptr: u64,
+    k_ptr: u64,
+    v_ptr: u64,
+    alphas_ptr: u64,
+    betas_ptr: u64,
+    out_ptr: u64,
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+    use_tf32: bool,
+) -> Result<usize> {
+    if d_head == 0 || d_head > 64 {
+        return Err(anyhow::anyhow!("d_head ({d_head}) must be in 1..=64"));
+    }
+    if chunk_size == 0 || chunk_size > 64 {
+        return Err(anyhow::anyhow!("chunk_size ({chunk_size}) must be in 1..=64"));
+    }
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn run_gated_delta_wy_fwd_dev(
+                q_ptr: u64,
+                k_ptr: u64,
+                v_ptr: u64,
+                alphas_ptr: u64,
+                betas_ptr: u64,
+                out_ptr: u64,
+                bh: i32,
+                t: i32,
+                d: i32,
+                chunk_size: i32,
+                use_tf32: i32,
+                out_workspace_bytes: *mut usize,
+            ) -> i32;
+        }
+        let mut ws_bytes = 0usize;
+        let rc = run_gated_delta_wy_fwd_dev(
+            q_ptr,
+            k_ptr,
+            v_ptr,
+            alphas_ptr,
+            betas_ptr,
+            out_ptr,
+            bh as i32,
+            seq_len as i32,
+            d_head as i32,
+            chunk_size as i32,
+            if use_tf32 { 1 } else { 0 },
+            &mut ws_bytes,
+        );
+        if rc != 0 {
+            return Err(anyhow::anyhow!("run_gated_delta_wy_fwd_dev failed ({rc})"));
+        }
+        return Ok(ws_bytes);
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (q_ptr, k_ptr, v_ptr, alphas_ptr, betas_ptr, out_ptr, bh, seq_len, use_tf32);
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}
+
+/// Zero-copy Chunkwise WY + cuBLAS Tensor-Core Signed Householder-Gated DeltaNet backward (device pointers).
+/// Must follow a matching `cuda_gated_delta_wy_fwd_dev` call with the same `(bh, seq_len, d_head, chunk_size)`.
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_gated_delta_wy_bwd_dev(
+    dout_ptr: u64,
+    dq_ptr: u64,
+    dk_ptr: u64,
+    dv_ptr: u64,
+    dalphas_ptr: u64,
+    dbetas_ptr: u64,
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+    use_tf32: bool,
+) -> Result<()> {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn run_gated_delta_wy_bwd_dev(
+                dout_ptr: u64,
+                dq_ptr: u64,
+                dk_ptr: u64,
+                dv_ptr: u64,
+                dalphas_ptr: u64,
+                dbetas_ptr: u64,
+                bh: i32,
+                t: i32,
+                d: i32,
+                chunk_size: i32,
+                use_tf32: i32,
+            ) -> i32;
+        }
+        let rc = run_gated_delta_wy_bwd_dev(
+            dout_ptr,
+            dq_ptr,
+            dk_ptr,
+            dv_ptr,
+            dalphas_ptr,
+            dbetas_ptr,
+            bh as i32,
+            seq_len as i32,
+            d_head as i32,
+            chunk_size as i32,
+            if use_tf32 { 1 } else { 0 },
+        );
+        if rc != 0 {
+            return Err(anyhow::anyhow!("run_gated_delta_wy_bwd_dev failed ({rc})"));
+        }
+        return Ok(());
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (dout_ptr, dq_ptr, dk_ptr, dv_ptr, dalphas_ptr, dbetas_ptr, bh, seq_len, d_head, chunk_size, use_tf32);
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}
+
+/// Host-pointer runner for Chunkwise WY + cuBLAS Tensor-Core Signed Householder-Gated DeltaNet.
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_gated_delta_wy_fwd_bwd_host(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    alphas: &[f32],
+    betas: &[f32],
+    dout: &[f32],
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+    use_tf32: bool,
+) -> Result<GatedDeltaCudaResult> {
+    let total_qkv = bh * seq_len * d_head;
+    let total_ab = bh * seq_len;
+    if q.len() != total_qkv || k.len() != total_qkv || v.len() != total_qkv || dout.len() != total_qkv {
+        return Err(anyhow::anyhow!("q/k/v/dout len must equal BH*T*D ({total_qkv})"));
+    }
+    if alphas.len() != total_ab || betas.len() != total_ab {
+        return Err(anyhow::anyhow!("alphas/betas len must equal BH*T ({total_ab})"));
+    }
+    if d_head == 0 || d_head > 64 {
+        return Err(anyhow::anyhow!("d_head ({d_head}) must be in 1..=64"));
+    }
+    if chunk_size == 0 || chunk_size > 64 {
+        return Err(anyhow::anyhow!("chunk_size ({chunk_size}) must be in 1..=64"));
+    }
+
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn run_gated_delta_wy_fwd_bwd_host(
+                h_q: *const f32,
+                h_k: *const f32,
+                h_v: *const f32,
+                h_alphas: *const f32,
+                h_betas: *const f32,
+                h_dout: *const f32,
+                h_out: *mut f32,
+                h_dq: *mut f32,
+                h_dk: *mut f32,
+                h_dv: *mut f32,
+                h_dalphas: *mut f32,
+                h_dbetas: *mut f32,
+                bh: i32,
+                t: i32,
+                d: i32,
+                chunk_size: i32,
+                use_tf32: i32,
+                out_fwd_us: *mut f32,
+                out_bwd_us: *mut f32,
+                out_vram_bytes: *mut usize,
+            ) -> i32;
+        }
+        let mut out = vec![0.0f32; total_qkv];
+        let mut dq = vec![0.0f32; total_qkv];
+        let mut dk = vec![0.0f32; total_qkv];
+        let mut dv = vec![0.0f32; total_qkv];
+        let mut dalphas = vec![0.0f32; total_ab];
+        let mut dbetas = vec![0.0f32; total_ab];
+        let mut fwd_us = 0.0f32;
+        let mut bwd_us = 0.0f32;
+        let mut vram_bytes = 0usize;
+        let rc = run_gated_delta_wy_fwd_bwd_host(
+            q.as_ptr(),
+            k.as_ptr(),
+            v.as_ptr(),
+            alphas.as_ptr(),
+            betas.as_ptr(),
+            dout.as_ptr(),
+            out.as_mut_ptr(),
+            dq.as_mut_ptr(),
+            dk.as_mut_ptr(),
+            dv.as_mut_ptr(),
+            dalphas.as_mut_ptr(),
+            dbetas.as_mut_ptr(),
+            bh as i32,
+            seq_len as i32,
+            d_head as i32,
+            chunk_size as i32,
+            if use_tf32 { 1 } else { 0 },
+            &mut fwd_us,
+            &mut bwd_us,
+            &mut vram_bytes,
+        );
+        if rc != 0 {
+            return Err(anyhow::anyhow!("run_gated_delta_wy_fwd_bwd_host failed ({rc})"));
+        }
+        return Ok(GatedDeltaCudaResult {
+            out,
+            dq,
+            dk,
+            dv,
+            dalphas,
+            dbetas,
+            fwd_us,
+            bwd_us,
+            vram_bytes,
+        });
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (q, k, v, alphas, betas, dout, chunk_size, use_tf32);
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}
+
+/// Pooled zero-copy Chunkwise WY forward (safe for multi-layer PyTorch autograd).
+/// Returns `(slot_id, workspace_bytes)`.
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_gated_delta_wy_fwd_pooled(
+    q_ptr: u64,
+    k_ptr: u64,
+    v_ptr: u64,
+    alphas_ptr: u64,
+    betas_ptr: u64,
+    out_ptr: u64,
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+    use_tf32: bool,
+) -> Result<(i32, usize)> {
+    if d_head == 0 || d_head > 64 {
+        return Err(anyhow::anyhow!("d_head ({d_head}) must be in 1..=64"));
+    }
+    if chunk_size == 0 || chunk_size > 64 {
+        return Err(anyhow::anyhow!("chunk_size ({chunk_size}) must be in 1..=64"));
+    }
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn run_gated_delta_wy_fwd_pooled(
+                q_ptr: u64,
+                k_ptr: u64,
+                v_ptr: u64,
+                alphas_ptr: u64,
+                betas_ptr: u64,
+                out_ptr: u64,
+                bh: i32,
+                t: i32,
+                d: i32,
+                chunk_size: i32,
+                use_tf32: i32,
+                out_slot: *mut i32,
+                out_workspace_bytes: *mut usize,
+            ) -> i32;
+        }
+        let mut slot = -1i32;
+        let mut ws_bytes = 0usize;
+        let rc = run_gated_delta_wy_fwd_pooled(
+            q_ptr, k_ptr, v_ptr, alphas_ptr, betas_ptr, out_ptr,
+            bh as i32, seq_len as i32, d_head as i32, chunk_size as i32,
+            if use_tf32 { 1 } else { 0 },
+            &mut slot, &mut ws_bytes,
+        );
+        if rc != 0 {
+            return Err(anyhow::anyhow!("run_gated_delta_wy_fwd_pooled failed ({rc})"));
+        }
+        return Ok((slot, ws_bytes));
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (q_ptr, k_ptr, v_ptr, alphas_ptr, betas_ptr, out_ptr, bh, seq_len, use_tf32);
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}
+
+/// Pooled zero-copy Chunkwise WY backward; releases `slot` back to the pool.
+#[allow(clippy::too_many_arguments)]
+pub fn cuda_gated_delta_wy_bwd_pooled(
+    slot: i32,
+    dout_ptr: u64,
+    dq_ptr: u64,
+    dk_ptr: u64,
+    dv_ptr: u64,
+    dalphas_ptr: u64,
+    dbetas_ptr: u64,
+    bh: usize,
+    seq_len: usize,
+    d_head: usize,
+    chunk_size: usize,
+    use_tf32: bool,
+) -> Result<()> {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn run_gated_delta_wy_bwd_pooled(
+                slot: i32,
+                dout_ptr: u64,
+                dq_ptr: u64,
+                dk_ptr: u64,
+                dv_ptr: u64,
+                dalphas_ptr: u64,
+                dbetas_ptr: u64,
+                bh: i32,
+                t: i32,
+                d: i32,
+                chunk_size: i32,
+                use_tf32: i32,
+            ) -> i32;
+        }
+        let rc = run_gated_delta_wy_bwd_pooled(
+            slot, dout_ptr, dq_ptr, dk_ptr, dv_ptr, dalphas_ptr, dbetas_ptr,
+            bh as i32, seq_len as i32, d_head as i32, chunk_size as i32,
+            if use_tf32 { 1 } else { 0 },
+        );
+        if rc != 0 {
+            return Err(anyhow::anyhow!("run_gated_delta_wy_bwd_pooled failed ({rc})"));
+        }
+        return Ok(());
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = (slot, dout_ptr, dq_ptr, dk_ptr, dv_ptr, dalphas_ptr, dbetas_ptr, bh, seq_len, d_head, chunk_size, use_tf32);
+        Err(anyhow::Error::msg("CUDA kernels not compiled"))
+    }
+}
+
+/// Return a single pooled Chunkwise WY workspace slot without running backward (for eval/no_grad).
+pub fn cuda_gated_delta_wy_release_slot(slot: i32) {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn release_gated_delta_wy_slot(slot: i32);
+        }
+        release_gated_delta_wy_slot(slot);
+    }
+    #[cfg(not(darkforest_cuda_kernels))]
+    {
+        let _ = slot;
+    }
+}
+
+/// Free all pooled Chunkwise WY device workspaces.
+pub fn cuda_gated_delta_wy_release_pool() {
+    #[cfg(darkforest_cuda_kernels)]
+    unsafe {
+        extern "C" {
+            fn release_gated_delta_wy_pool();
+        }
+        release_gated_delta_wy_pool();
+    }
+}

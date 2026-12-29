@@ -37,6 +37,48 @@ def gated_delta_fwd_bwd(
     d_head: int,
     chunk_size: int = 64,
 ) -> Dict[str, Any]: ...
+def gated_delta_wy_fwd_bwd(
+    q: Sequence[float],
+    k: Sequence[float],
+    v: Sequence[float],
+    alphas: Sequence[float],
+    betas: Sequence[float],
+    dout: Sequence[float],
+    bh: int,
+    seq_len: int,
+    d_head: int,
+    chunk_size: int = 64,
+    use_tf32: bool = False,
+) -> Dict[str, Any]: ...
+def gated_delta_wy_fwd_pooled(
+    q_ptr: int,
+    k_ptr: int,
+    v_ptr: int,
+    alphas_ptr: int,
+    betas_ptr: int,
+    out_ptr: int,
+    bh: int,
+    seq_len: int,
+    d_head: int,
+    chunk_size: int = 64,
+    use_tf32: bool = False,
+) -> Any: ...
+def gated_delta_wy_bwd_pooled(
+    slot: int,
+    dout_ptr: int,
+    dq_ptr: int,
+    dk_ptr: int,
+    dv_ptr: int,
+    dalphas_ptr: int,
+    dbetas_ptr: int,
+    bh: int,
+    seq_len: int,
+    d_head: int,
+    chunk_size: int = 64,
+    use_tf32: bool = False,
+) -> None: ...
+def gated_delta_wy_release_slot(slot: int) -> None: ...
+def gated_delta_wy_release_pool() -> None: ...
 
 class Tensor:
     shape: List[int]
@@ -151,6 +193,7 @@ class QecDecoder:
     def memory_bytes(self) -> int: ...
     def calibrate_b8(self, det_bytes: bytes, n_shots: int) -> None: ...
     def decode_shot(self, syndrome: Sequence[bool], seed: int = 0) -> bool: ...
+    def decode_shot_b8(self, shot_bytes: bytes, seed: int = 0) -> bool: ...
     def decode_shot_multi(self, syndrome: Sequence[bool], seed: int = 0) -> int: ...
     def decode_shot_soft(
         self,

@@ -268,6 +268,81 @@ impl CompiledAwgWaveform {
         };
         Ok(serde_json::to_string_pretty(&payload)?)
     }
+
+    /// Export to **OpenQASM 3.0 (`defcalgrammar "openpulse"`)** calibration and
+    /// dynamical-decoupling verification circuit for real superconducting QPUs.
+    pub fn to_openqasm3_cal(&self, qubit_index: usize, gate_name: &str) -> String {
+        let dt_ns = 1.0 / self.config.sample_rate_ghz;
+        let mut s = String::new();
+        s.push_str("OPENQASM 3.0;\n");
+        s.push_str("include \"stdgates.inc\";\n");
+        s.push_str("defcalgrammar \"openpulse\";\n\n");
+        s.push_str(&format!(
+            "// Dark Forest DemPhysicsBridge TLS-decoupling pulse export (dt={dt_ns:.4} ns, samples={})\n",
+            self.num_samples
+        ));
+        s.push_str(&format!(
+            "cal {{\n    frame d{qubit_index} = newframe(d{qubit_index}_port, {:.6}ghz, 0.0);\n",
+            self.config.if_freq_ghz
+        ));
+        s.push_str(&format!(
+            "    array[complex[float[64]], {}] wf_{gate_name} = {{\n        ",
+            self.num_samples
+        ));
+        for (idx, (&iv, &qv)) in self.i_norm.iter().zip(self.q_norm.iter()).enumerate() {
+            if idx > 0 {
+                if idx % 4 == 0 {
+                    s.push_str(",\n        ");
+                } else {
+                    s.push_str(", ");
+                }
+            }
+            let sign = if qv >= 0.0 { "+" } else { "-" };
+            s.push_str(&format!("{iv:.6}{sign}{:.6}im", qv.abs()));
+        }
+        s.push_str("\n    };\n}\n\n");
+        s.push_str(&format!(
+            "defcal df_{gate_name} $q{qubit_index} {{\n    play(d{qubit_index}, wf_{gate_name});\n}}\n\n"
+        ));
+        s.push_str(&format!(
+            "qubit[{n}] q;\nbit[{n}] c;\n\n",
+            n = qubit_index + 1
+        ));
+        s.push_str(&format!(
+            "// Dynamical-decoupling verification circuit\ndf_{gate_name} q[{qubit_index}];\ndf_{gate_name} q[{qubit_index}];\nc[{qubit_index}] = measure q[{qubit_index}];\n"
+        ));
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::autograd::Value;
+    use crate::tensor::Tensor;
+
+    #[test]
+    fn openqasm3_export_emits_valid_defcal_and_samples() {
+        let mk = |p: &str, vals: &[f32]| ControlPulse::new(
+            crate::quantum::operators::pauli_string(p).unwrap(),
+            vals.iter()
+                .map(|&v| Value::leaf(Tensor::from_vec(vec![v], vec![1]).unwrap()))
+                .collect(),
+        );
+        let pulses = [mk("X", &[1.0, -0.5, 0.25]), mk("Y", &[0.0, 0.5, -0.25]), mk("Z", &[0.0, 0.0, 0.0])];
+        let cfg = HardwarePulseConfig {
+            sample_rate_ghz: 1.0,
+            slice_duration_ns: 2.0,
+            ..Default::default()
+        };
+        let wf = CompiledAwgWaveform::compile_from_pulses(&pulses, cfg).unwrap();
+        let qasm = wf.to_openqasm3_cal(0, "x_tls");
+        assert!(qasm.starts_with("OPENQASM 3.0;"));
+        assert!(qasm.contains("defcalgrammar \"openpulse\";"));
+        assert!(qasm.contains("defcal df_x_tls $q0"));
+        assert!(qasm.contains("array[complex[float[64]], 6] wf_x_tls"));
+        assert!(qasm.contains("play(d0, wf_x_tls);"));
+    }
 }
 
 /// Real QPU / Stim detector-event syndrome stream loader.

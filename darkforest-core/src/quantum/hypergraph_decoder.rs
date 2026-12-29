@@ -95,6 +95,13 @@ pub struct BpWorkspace {
     pub tanh_buf: Vec<f32>,
     pub pref_buf: Vec<f32>,
     pub syn_check: Vec<u8>,
+    pub active_check_gen: Vec<u32>,
+    pub active_var_gen: Vec<u32>,
+    pub active_checks: Vec<usize>,
+    pub active_vars: Vec<usize>,
+    pub active_avg: Vec<f32>,
+    pub ext_touched_checks: Vec<usize>,
+    pub gen: u32,
 }
 
 impl BpWorkspace {
@@ -106,6 +113,13 @@ impl BpWorkspace {
             tanh_buf: Vec::with_capacity(32),
             pref_buf: Vec::with_capacity(32),
             syn_check: vec![0u8; num_checks],
+            active_check_gen: vec![0u32; num_checks],
+            active_var_gen: vec![0u32; num_vars],
+            active_checks: Vec::with_capacity(num_checks.min(128)),
+            active_vars: Vec::with_capacity(num_vars.min(512)),
+            active_avg: Vec::with_capacity(num_vars.min(512)),
+            ext_touched_checks: Vec::with_capacity(64),
+            gen: 0,
         }
     }
 }
@@ -765,6 +779,7 @@ impl CircuitBeliefMatchingDecoder {
                 }
             }
             if matched {
+                ws.syn_check.fill(0);
                 ws.avg_llr.copy_from_slice(&ws.post_llr);
                 return (true, logical_flip);
             }
@@ -803,7 +818,222 @@ impl CircuitBeliefMatchingDecoder {
             }
         }
 
+        ws.syn_check.fill(0);
         (false, false)
+    }
+
+    /// Generation-stamped **sparse active-subgraph** CSR `f32` Sum-Product BP.
+    ///
+    /// Runs in `O(|active|)` time around fired detectors with zero `O(N)` clears on
+    /// low-weight syndromes. Falls back cleanly to dense `run_sum_product_bp_csr_with_priors`
+    /// when the active subgraph covers `>= 40%` of detectors.
+    /// Returns `(converged, logical_flip, used_sparse)`.
+    pub fn run_sum_product_bp_csr_sparse(
+        &self,
+        syndrome: &[bool],
+        prior_llr: &[f32],
+        ws: &mut BpWorkspace,
+    ) -> (bool, bool, bool) {
+        let num_checks = self.num_detectors;
+        ws.gen = ws.gen.wrapping_add(1);
+        if ws.gen == 0 {
+            ws.active_check_gen.fill(0);
+            ws.active_var_gen.fill(0);
+            ws.gen = 1;
+        }
+        let g = ws.gen;
+        ws.active_checks.clear();
+        ws.active_vars.clear();
+        ws.ext_touched_checks.clear();
+
+        // Seed from fired checks
+        for (c, &fired) in syndrome.iter().enumerate().take(num_checks) {
+            if fired {
+                ws.active_check_gen[c] = g;
+                ws.active_checks.push(c);
+            }
+        }
+        if ws.active_checks.is_empty() {
+            return (true, false, true);
+        }
+
+        // Hop 1: vars incident to fired checks
+        let seed_len = ws.active_checks.len();
+        for i in 0..seed_len {
+            let c = ws.active_checks[i];
+            let s = self.check_ptr[c] as usize;
+            let e = self.check_ptr[c + 1] as usize;
+            for idx in s..e {
+                let v = self.check_vars[idx] as usize;
+                if ws.active_var_gen[v] != g {
+                    ws.active_var_gen[v] = g;
+                    ws.active_vars.push(v);
+                }
+            }
+        }
+        // Hop 2: neighbor checks incident to Hop-1 vars
+        let hop1_vars = ws.active_vars.len();
+        for i in 0..hop1_vars {
+            let v = ws.active_vars[i];
+            let vs = self.var_ptr[v] as usize;
+            let ve = self.var_ptr[v + 1] as usize;
+            for vi in vs..ve {
+                let c2 = self.var_checks[vi] as usize;
+                if ws.active_check_gen[c2] != g {
+                    ws.active_check_gen[c2] = g;
+                    ws.active_checks.push(c2);
+                }
+            }
+        }
+        // Dense syndrome fallback (>= 40% of detectors active)
+        if ws.active_checks.len() * 5 >= num_checks * 2 {
+            let (conv, fl) = self.run_sum_product_bp_csr_with_priors(syndrome, prior_llr, ws);
+            return (conv, fl, false);
+        }
+        // Include all vars incident to active checks so every active check's updates stay closed
+        let n_active_checks = ws.active_checks.len();
+        for i in 0..n_active_checks {
+            let c = ws.active_checks[i];
+            let s = self.check_ptr[c] as usize;
+            let e = self.check_ptr[c + 1] as usize;
+            for idx in s..e {
+                let v = self.check_vars[idx] as usize;
+                if ws.active_var_gen[v] != g {
+                    ws.active_var_gen[v] = g;
+                    ws.active_vars.push(v);
+                }
+                ws.c2v[idx] = 0.0;
+            }
+        }
+        ws.active_avg.clear();
+        ws.active_avg.resize(ws.active_vars.len(), 0.0);
+        for &v in &ws.active_vars {
+            ws.post_llr[v] = prior_llr[v];
+        }
+
+        let gamma = self.bp_damping as f32;
+        let one_minus_gamma = 1.0 - gamma;
+        let p_mscale = self.msg_scale as f32;
+        let d_mscale = self.dual_msg_scale as f32;
+        let avg_start = self.bp_iters / 2;
+        let mut avg_cnt = 0usize;
+
+        for iter in 0..self.bp_iters {
+            let forward = (iter & 1) == 0;
+            for step in 0..n_active_checks {
+                let c = if forward {
+                    ws.active_checks[step]
+                } else {
+                    ws.active_checks[n_active_checks - 1 - step]
+                };
+                let s = self.check_ptr[c] as usize;
+                let e = self.check_ptr[c + 1] as usize;
+                let deg = e - s;
+                if deg == 0 {
+                    continue;
+                }
+                let syn_sign = if syndrome[c] { -1.0f32 } else { 1.0f32 };
+                let mscale = if self.det_is_prim_u8[c] != 0 { p_mscale } else { d_mscale };
+
+                ws.tanh_buf.clear();
+                ws.pref_buf.clear();
+                let mut acc = 1.0f32;
+                for idx in s..e {
+                    let v = self.check_vars[idx] as usize;
+                    let old_c2v = ws.c2v[idx];
+                    let v2c = (ws.post_llr[v] - old_c2v).clamp(-10.0, 10.0);
+                    let th = fast_tanh_f32(0.5 * v2c);
+                    ws.tanh_buf.push(th);
+                    ws.pref_buf.push(acc);
+                    acc *= th;
+                }
+                let mut suff = 1.0f32;
+                for k in (0..deg).rev() {
+                    let idx = s + k;
+                    let prod = (syn_sign * ws.pref_buf[k] * suff).clamp(-0.99999, 0.99999);
+                    let new_msg = (mscale * 2.0 * fast_atanh_f32(prod)).clamp(-16.0, 16.0);
+                    let old_msg = ws.c2v[idx];
+                    let damped = one_minus_gamma * old_msg + gamma * new_msg;
+                    ws.c2v[idx] = damped;
+                    let v = self.check_vars[idx] as usize;
+                    ws.post_llr[v] += damped - old_msg;
+                    suff *= ws.tanh_buf[k];
+                }
+            }
+
+            // Exact global parity convergence check in O(|active|)
+            let mut logical_flip = false;
+            ws.ext_touched_checks.clear();
+            for &v in &ws.active_vars {
+                if ws.post_llr[v] < 0.0 {
+                    logical_flip ^= self.he_flips_u8[v] != 0;
+                    let vs = self.var_ptr[v] as usize;
+                    let ve = self.var_ptr[v + 1] as usize;
+                    for vi in vs..ve {
+                        let c = self.var_checks[vi] as usize;
+                        if ws.active_check_gen[c] != g && ws.syn_check[c] == 0 {
+                            ws.ext_touched_checks.push(c);
+                        }
+                        ws.syn_check[c] ^= 1;
+                    }
+                }
+            }
+            let mut matched = true;
+            for &c in &ws.active_checks {
+                if (ws.syn_check[c] != 0) != syndrome[c] {
+                    matched = false;
+                }
+                ws.syn_check[c] = 0;
+            }
+            for &c in &ws.ext_touched_checks {
+                if ws.syn_check[c] != 0 {
+                    matched = false;
+                }
+                ws.syn_check[c] = 0;
+            }
+            ws.ext_touched_checks.clear();
+            if matched {
+                return (true, logical_flip, true);
+            }
+
+            if iter >= avg_start {
+                for (i, &v) in ws.active_vars.iter().enumerate() {
+                    ws.active_avg[i] += ws.post_llr[v];
+                }
+                avg_cnt += 1;
+            }
+        }
+
+        // Did not converge: reconstruct full avg_llr slice for MWPM fallback
+        let pmw = self.prim_msg_weight as f32;
+        let scale_p = 1.0 - pmw;
+        ws.avg_llr.copy_from_slice(prior_llr);
+        let inv = if self.use_avg_llr && avg_cnt > 0 {
+            1.0f32 / (avg_cnt as f32)
+        } else {
+            1.0f32
+        };
+        for (i, &v) in ws.active_vars.iter().enumerate() {
+            let mut val = if self.use_avg_llr && avg_cnt > 0 {
+                ws.active_avg[i] * inv
+            } else {
+                ws.post_llr[v]
+            };
+            if (pmw - 1.0).abs() > 1e-5 {
+                let vs = self.var_ptr[v] as usize;
+                let ve = self.var_ptr[v + 1] as usize;
+                let mut p_msg = 0.0f32;
+                for vi in vs..ve {
+                    let c = self.var_checks[vi] as usize;
+                    if ws.active_check_gen[c] == g && self.det_is_prim_u8[c] != 0 {
+                        p_msg += ws.c2v[self.var_c2v_slots[vi] as usize];
+                    }
+                }
+                val -= scale_p * p_msg;
+            }
+            ws.avg_llr[v] = val;
+        }
+        (false, false, false)
     }
 
     /// Reference `f64` Forward-Backward Serial Damped Fractional Sum-Product BP.
@@ -1947,6 +2177,31 @@ impl CircuitBeliefMatchingDecoder {
         bp_ws: &mut BpWorkspace,
         mwpm_ws: &mut MwpmWorkspace,
     ) -> (bool, bool) {
+        if !syndrome.iter().any(|&b| b) {
+            return (false, true);
+        }
+        if mode == DecodeMode::Realtime {
+            let (conv, bp_fl, used_sparse) =
+                self.run_sum_product_bp_csr_sparse(syndrome, &self.he_prior_llr_f32, bp_ws);
+            if conv && used_sparse && bp_ws.active_checks.len() * 4 < self.num_detectors {
+                return (bp_fl, true);
+            }
+            if conv && used_sparse {
+                bp_ws.avg_llr.copy_from_slice(&self.he_prior_llr_f32);
+                for &v in &bp_ws.active_vars {
+                    bp_ws.avg_llr[v] = bp_ws.post_llr[v];
+                }
+            }
+            let lo = self.coset_log_odds_from_post_f32(
+                syndrome,
+                &bp_ws.avg_llr,
+                1,
+                0.0,
+                seed,
+                mwpm_ws,
+            );
+            return (lo > 0.0, conv);
+        }
         let (conv, _bp_fl) = self.run_sum_product_bp_csr(syndrome, bp_ws);
         let (n_samples, noise_sigma) = match mode {
             DecodeMode::Realtime => (1, 0.0),
@@ -3303,7 +3558,6 @@ pub fn simulate_gaussian_iq_readout(clean_bits: &[bool], snr: f64, seed: u64) ->
 ///
 /// Wraps a compiled `CompiledCircuitDem`, calibrated CSR decoder + 4-member adaptive
 /// cascade ensemble, `DecodeMode`, JSON weight checkpoints, and cumulative `QecTelemetry`.
-#[derive(Clone)]
 pub struct ProductionQecDecoder {
     pub dem: CompiledCircuitDem,
     pub primary: CircuitBeliefMatchingDecoder,
@@ -3311,6 +3565,21 @@ pub struct ProductionQecDecoder {
     exact_mps: Option<(JointXZMpsDecoder, Vec<(usize, usize)>)>,
     pub mode: DecodeMode,
     pub last_telemetry: QecTelemetry,
+    ws_cache: std::sync::Mutex<Option<(BpWorkspace, MwpmWorkspace, Vec<bool>)>>,
+}
+
+impl Clone for ProductionQecDecoder {
+    fn clone(&self) -> Self {
+        Self {
+            dem: self.dem.clone(),
+            primary: self.primary.clone(),
+            ensemble: self.ensemble.clone(),
+            exact_mps: self.exact_mps.clone(),
+            mode: self.mode,
+            last_telemetry: self.last_telemetry.clone(),
+            ws_cache: std::sync::Mutex::new(None),
+        }
+    }
 }
 
 impl ProductionQecDecoder {
@@ -3332,6 +3601,7 @@ impl ProductionQecDecoder {
             exact_mps: None,
             mode,
             last_telemetry: QecTelemetry::default(),
+            ws_cache: std::sync::Mutex::new(None),
         };
         dec.refresh_exact_mps();
         dec
@@ -3618,22 +3888,26 @@ impl ProductionQecDecoder {
         Ok(())
     }
 
-    /// Decode a single unpacked syndrome vector according to `self.mode`.
+    /// Decode a single unpacked syndrome vector according to `self.mode` (zero steady-state heap alloc).
     pub fn decode_shot(&self, syndrome: &[bool], seed: u64) -> bool {
+        let mut guard = self.ws_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (bp_ws, mwpm_ws, _syn_buf) = guard.get_or_insert_with(|| {
+            (
+                self.primary.make_bp_workspace(),
+                self.primary.make_mwpm_workspace(),
+                vec![false; self.dem.num_detectors],
+            )
+        });
         match self.mode {
             DecodeMode::Realtime | DecodeMode::Balanced => {
-                let mut bp_ws = self.primary.make_bp_workspace();
-                let mut mwpm_ws = self.primary.make_mwpm_workspace();
                 self.primary
-                    .decode_shot_csr_with_mode(syndrome, self.mode, seed, &mut bp_ws, &mut mwpm_ws)
+                    .decode_shot_csr_with_mode(syndrome, self.mode, seed, bp_ws, mwpm_ws)
                     .0
             }
             DecodeMode::MaxAccuracy => {
                 if let Some((ref mps, ref det_map)) = self.exact_mps {
                     return mps.decode_syndrome_llr(det_map, syndrome) > 0.0;
                 }
-                let mut bp_ws = self.ensemble[0].make_bp_workspace();
-                let mut mwpm_ws = self.ensemble[0].make_mwpm_workspace();
                 let (j0, p0) = self.ensemble[0].decode_shot_joint_xz_coset_log_odds(
                     syndrome,
                     8.0,
@@ -3641,8 +3915,8 @@ impl ProductionQecDecoder {
                     0.9,
                     0.85,
                     seed.wrapping_mul(31),
-                    &mut bp_ws,
-                    &mut mwpm_ws,
+                    bp_ws,
+                    mwpm_ws,
                 );
                 let lo0 = 0.5 * p0 + 0.5 * j0;
                 if p0.abs() >= 8.0 {
@@ -3655,12 +3929,72 @@ impl ProductionQecDecoder {
                     0.9,
                     0.85,
                     seed.wrapping_mul(31).wrapping_add(1),
-                    &mut bp_ws,
-                    &mut mwpm_ws,
+                    bp_ws,
+                    mwpm_ws,
                 );
                 (lo0 + 0.5 * p1 + 0.5 * j1) > 0.0
             }
         }
+    }
+
+    /// Decode a single packed `.b8` shot (zero heap allocation in steady state).
+    pub fn decode_shot_b8(&self, shot_bytes: &[u8], seed: u64) -> Result<bool> {
+        let bps = self.dem.bytes_per_shot;
+        if shot_bytes.len() < bps {
+            bail!("shot buffer too small: got {} bytes, need {bps}", shot_bytes.len());
+        }
+        let nd = self.dem.num_detectors;
+        let mut guard = self.ws_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (bp_ws, mwpm_ws, syn_buf) = guard.get_or_insert_with(|| {
+            (
+                self.primary.make_bp_workspace(),
+                self.primary.make_mwpm_workspace(),
+                vec![false; nd],
+            )
+        });
+        for d in 0..nd {
+            syn_buf[d] = get_b8_bit(shot_bytes, d);
+        }
+        let pred = match self.mode {
+            DecodeMode::Realtime | DecodeMode::Balanced => {
+                self.primary
+                    .decode_shot_csr_with_mode(syn_buf, self.mode, seed, bp_ws, mwpm_ws)
+                    .0
+            }
+            DecodeMode::MaxAccuracy => {
+                if let Some((ref mps, ref det_map)) = self.exact_mps {
+                    mps.decode_syndrome_llr(det_map, syn_buf) > 0.0
+                } else {
+                    let (j0, p0) = self.ensemble[0].decode_shot_joint_xz_coset_log_odds(
+                        syn_buf,
+                        8.0,
+                        24,
+                        0.9,
+                        0.85,
+                        seed.wrapping_mul(31),
+                        bp_ws,
+                        mwpm_ws,
+                    );
+                    let lo0 = 0.5 * p0 + 0.5 * j0;
+                    if p0.abs() >= 8.0 {
+                        lo0 > 0.0
+                    } else {
+                        let (j1, p1) = self.ensemble[1].decode_shot_joint_xz_coset_log_odds(
+                            syn_buf,
+                            8.0,
+                            24,
+                            0.9,
+                            0.85,
+                            seed.wrapping_mul(31).wrapping_add(1),
+                            bp_ws,
+                            mwpm_ws,
+                        );
+                        (lo0 + 0.5 * p1 + 0.5 * j1) > 0.0
+                    }
+                }
+            }
+        };
+        Ok(pred)
     }
 
     /// Decode a single shot with soft analog IQ readout LLRs.

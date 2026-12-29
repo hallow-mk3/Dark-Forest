@@ -1,0 +1,172 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.95in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{xcolor}
+
+\hypersetup{colorlinks=true, linkcolor=teal, citecolor=teal, urlcolor=teal}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+
+\title{\textbf{Signed Householder-Gated DeltaNet:\\Non-Abelian State Tracking and Chunkwise WY Exact Adjoints on Blackwell GPUs}}
+\author{Dark Forest Research Contributors\\
+\texttt{https://github.com/hallow-mk3/Dark-Forest}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Linear recurrent sequence models achieve $O(T)$ time and constant-memory decoding, yet positive-eigenvalue gated recurrences ($\beta_t \in (0, 1)$) struggle to extrapolate finite-group state tracking---most starkly on non-Abelian permutation composition ($S_3$). We study \emph{Signed Householder-Gated DeltaNet}, extending the delta-rule learning rate to $\beta_t \in (0, 2)$ so that each normalized key $k_t$ induces a contracted Householder reflection $\alpha_t(I - \beta_t \tilde{k}_t \tilde{k}_t^\top)$ with eigenvalue $\alpha_t(1 - \beta_t) \in (-1, 1)$ while preserving exact $\ell_2$ spectral stability. We pair this formulation with a native AOT-compiled Rust+CUDA \emph{Chunkwise WY + cuBLAS} forward and exact reverse-mode adjoint engine (\texttt{gated\_delta\_wy.cu}) alongside a low-VRAM sequential SMEM adjoint kernel (\texttt{gated\_delta\_scan.cu}), exposed to PyTorch through pooled zero-copy autograd workspaces. On an RTX~5070 Laptop GPU (\texttt{sm\_120}), Dark Forest Chunkwise WY achieves $92.1\text{--}98.8$\,ms Fwd+Bwd at $T=16{,}384$ ($BH=32, D=64$) in $3.50$\,GB total VRAM ($2.11\times$ smaller workspace via liveness-based buffer aliasing, saving $2.30$\,GB)---$2.79\times$ faster than PyTorch Flash/cuDNN BF16 SDPA ($256.6$\,ms) and $15.4\times$ faster than vectorized PyTorch Chunkwise WY ($1{,}414.2$\,ms, $5.43$\,GB)---with zero gradient discrepancy against CPU reference and exact PyTorch autograd ($\le 2\times 10^{-4}$ across all six tensors). In matched 3.2M-parameter language modeling on TinyShakespeare, Signed Householder-Gated DeltaNet attains \textbf{2.1930~BPC} at \textbf{160.4k~tok/s}, outperforming both a RoPE+SwiGLU Transformer (\textbf{2.2635~BPC}, 122.0k~tok/s) and positive-eigenvalue DeltaNet (\textbf{2.1949~BPC}). Most strikingly, on non-Abelian $S_3$ composition trained strictly on $T \le 16$, Signed Householder-Gated DeltaNet achieves \textbf{100.0\%} ($T=16$), \textbf{100.0\%} ($T=32$), and \textbf{99.8\%} last-token accuracy at $T=64$ ($4\times$ length extrapolation; 99.9\% all-token), whereas both the Transformer ($17.0\%$) and standard $\beta \in (0,1)$ DeltaNet ($17.4\%$) collapse to chance ($16.7\%$).
+\end{abstract}
+
+\section{Introduction}
+Sub-quadratic sequence architectures such as Mamba, RWKV, and Gated DeltaNet replace $O(T^2)$ attention with a fixed-size matrix state $M_t \in \mathbb{R}^{D \times D}$ updated recurrently in $O(TD^2)$ work. Despite strong language-modeling throughput, theoretical analyses show that positive-eigenvalue linear state transitions cannot stably realize reflections or parity flips required for $\mathrm{NC}^1$-complete non-Abelian group tracking. Extending the delta-rule update coefficient to $\beta_t \in (0, 2)$ unlocks negative eigenvalues $1 - \beta_t \in (-1, 0)$ (exact Householder reflections at $\beta_t = 2$, $\alpha_t = 1$), enabling exact finite-group state machines inside the same matrix memory.
+
+\section{Mathematical Formulation and Stability}
+For normalized queries $\tilde{q}_t = q_t (\|q_t\|_2^2 + \varepsilon)^{-1/2}$ and keys $\tilde{k}_t = k_t (\|k_t\|_2^2 + \varepsilon)^{-1/2}$ ($\varepsilon = 10^{-5}$), with per-token retention $\alpha_t \in (0, 1)$ and signed reflection rate $\beta_t \in (0, 2)$:
+\begin{align}
+o_t &= \tilde{q}_t^\top M_{t-1}, \qquad \hat{v}_t = \tilde{k}_t^\top M_{t-1}, \qquad e_t = v_t - \alpha_t \hat{v}_t, \\
+M_t &= \alpha_t M_{t-1} + \beta_t \tilde{k}_t e_t^\top
+     = \alpha_t (I - \beta_t \tilde{k}_t \tilde{k}_t^\top) M_{t-1} + \beta_t \tilde{k}_t v_t^\top.
+\end{align}
+
+\begin{theorem}[Spectral Stability]
+For any $\tilde{k}_t \in \mathbb{R}^D$ with $\|\tilde{k}_t\|_2 \le 1$, $\alpha_t \in (0, 1]$, and $\beta_t \in [0, 2]$, the homogeneous transition operator $H_t = \alpha_t (I - \beta_t \tilde{k}_t \tilde{k}_t^\top)$ satisfies $\|H_t\|_2 \le \alpha_t \le 1$.
+\end{theorem}
+\begin{proof}
+$H_t/\alpha_t$ is symmetric with eigenvalue $1$ on $\mathrm{span}(\tilde{k}_t)^\perp$ and eigenvalue $1 - \beta_t \|\tilde{k}_t\|_2^2$ on $\mathrm{span}(\tilde{k}_t)$. Since $0 \le \beta_t \|\tilde{k}_t\|_2^2 \le 2$, we have $|1 - \beta_t \|\tilde{k}_t\|_2^2| \le 1$, so $\|H_t\|_2 = \alpha_t \max(1, |1 - \beta_t \|\tilde{k}_t\|_2^2|) = \alpha_t \le 1$.
+\end{proof}
+
+\begin{theorem}[Reflection Expressivity vs.\ Positive-Eigenvalue Collapse]
+A scalar-gated diagonal or rank-1 update restricted to $\beta_t \in (0, 1]$ has exclusively non-negative transition eigenvalues $1 - \beta_t \|\tilde{k}_t\|_2^2 \in [0, 1)$, so any single-bit input state cannot invert sign multiplicatively along an invariant axis without erasing prior history. Allowing $\beta_t \in (1, 2]$ enables exact $\mathbb{Z}_2$ sign flips ($1 - \beta_t = -1$ at $\beta_t = 2$) and, across $D \ge 2$ normalized key directions, embeds the generating reflections of the symmetric group $S_3$ (order 6, non-Abelian) with unit norm.
+\end{theorem}
+
+\begin{theorem}[Invertibility of the Signed Householder WY Factor]
+Within any chunk of length $C$, define cumulative log-decays $g_i = \sum_{r=0}^i \log \max(\alpha_r, 10^{-7})$ and strictly lower-triangular $A_{ij} = \beta_i \exp(g_i - g_j) (\tilde{k}_i^\top \tilde{k}_j)$ for $j < i$. Because $A$ is strictly lower triangular, $\det(I + A) = 1$ identically for all $\beta_i \in \mathbb{R}$, so $T = (I + A)^{-1}$ exists uniquely, is unit lower triangular, and admits exact forward substitution with reverse-mode adjoint $dA = -\mathrm{tril}(T^\top dT\, T^\top, -1)$.
+\end{theorem}
+
+\section{Chunkwise WY + cuBLAS Exact Adjoint Architecture}
+With chunk size $C \le 64$ and head dimension $D \le 64$, Dark Forest implements two complementary AOT-compiled CUDA kernels targeting Blackwell (\texttt{sm\_120}):
+\begin{enumerate}
+    \item \textbf{Chunkwise WY + cuBLAS (\texttt{gated\_delta\_wy.cu}):} Computes intra-chunk Gram matrices $KK = \tilde{K}\tilde{K}^\top$, $QK = \tilde{Q}\tilde{K}^\top$, inverts $T=(I+A)^{-1}$ column-parallel in shared memory without inner barriers, projects $W = T K_{\mathrm{bw}}$ and $U_{\mathrm{rhs}} = T V_b$, executes only $NC = \lceil T/C \rceil$ inter-chunk batched GEMMs, and evaluates the exact reverse-mode adjoint (including suffix-sum $\log \alpha$ gradients and $\ell_2$-norm adjoints) with zero atomic operations.
+    \item \textbf{Sequential SMEM Checkpointed Scan (\texttt{gated\_delta\_scan.cu}):} Stores 1 state checkpoint every $C$ tokens and replays chunks in $34.8$\,KB SMEM with a $T$-independent global replay buffer $[BH, C, D, D]$, minimizing VRAM footprint ($1.19$\,GB at $T=16{,}384$).
+\end{enumerate}
+For multi-layer PyTorch training, \texttt{darkforest.torch\_ops.householder\_delta\_net} binds raw device pointers to a mutex-guarded pool of reusable workspace slabs with immediate slot release under \texttt{torch.no\_grad()}, yielding zero steady-state \texttt{cudaMalloc}/\texttt{cudaFree} calls and exact parity ($\le 2\times 10^{-4}$ across $(O, dQ, dK, dV, d\alpha, d\beta)$) against an FP32 PyTorch reference on stacked 2-layer models.
+
+\section{Empirical Results}
+
+\subsection{RTX 5070 Kernel Scaling Showdown ($BH=32, D=64, C=64$)}
+Table~\ref{tab:scaling} reports warmed-up CUDA-event median Fwd+Bwd latency across five iterations on an NVIDIA GeForce RTX~5070 Laptop GPU (8.1\,GB GDDR7, PyTorch~2.11.0+cu128, Dark Forest~v1.2.0).
+
+\begin{table}[h]
+\centering
+\caption{Fwd+Bwd latency (ms) and peak VRAM (MB) at $BH=32, D=64, C=64$. \texttt{DF Seq SMEM} measured up to $T=4{,}096$ in the unified script; \texttt{PyTorch WY} is vectorized \texttt{torch.bmm}+\texttt{solve\_triangular}.}
+\label{tab:scaling}
+\small
+\begin{tabular}{r r r r r r}
+\toprule
+$T$ & DF WY FP32 & DF WY TF32 & DF Seq SMEM & PyTorch WY FP32 & PyTorch SDPA BF16 \\
+\midrule
+512    & 2.43\,ms (102\,MB) & 2.27\,ms (102\,MB) & 8.33\,ms (68\,MB) & 9.93\,ms (183\,MB) & \textbf{0.62\,ms} (65\,MB) \\
+1,024  & 5.84\,ms (236\,MB) & 5.43\,ms (236\,MB) & 19.92\,ms (105\,MB) & 17.08\,ms (356\,MB) & \textbf{1.30\,ms} (113\,MB) \\
+2,048  & 16.69\,ms (454\,MB) & 13.78\,ms (454\,MB) & 38.75\,ms (177\,MB) & 43.42\,ms (694\,MB) & \textbf{4.11\,ms} (210\,MB) \\
+4,096  & 27.34\,ms (889\,MB) & 23.44\,ms (889\,MB) & 72.35\,ms (322\,MB) & 149.19\,ms (1.37\,GB) & \textbf{17.48\,ms} (404\,MB) \\
+8,192  & 47.78\,ms (1.76\,GB) & \textbf{45.38\,ms} (1.76\,GB) & --- & 410.50\,ms (2.72\,GB) & 61.64\,ms (791\,MB) \\
+16,384 & 98.75\,ms (3.50\,GB) & \textbf{92.12\,ms} (3.50\,GB) & --- & 1,414.19\,ms (5.43\,GB) & 256.56\,ms (1.57\,GB) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/fig1_wy_sota_scaling.pdf}
+\caption{Log-log Fwd+Bwd latency and peak VRAM scaling on RTX~5070 Laptop GPU (\texttt{sm\_120}). Dark Forest Chunkwise WY crosses below quadratic PyTorch Flash/cuDNN BF16 SDPA between $T=4{,}096$ and $T=8{,}192$, reaching $2.79\times$ speedup at $T=16{,}384$ and $15.4\times$ over vectorized PyTorch WY while using $1.55\times$ less VRAM.}
+\label{fig:scaling}
+\end{figure}
+
+\subsection{Matched Language Modeling (TinyShakespeare)}
+All three models share RMSNorm, SwiGLU ($d_{\mathrm{model}}=256, n_{\mathrm{heads}}=4, n_{\mathrm{layers}}=4, d_{\mathrm{ff}}=688$), AdamW ($\mathrm{lr}=1.5\times 10^{-3}$, cosine schedule, 600 steps, $B=32, T=256$). Both DeltaNet variants execute on Dark Forest's zero-copy Chunkwise WY CUDA kernel.
+
+\begin{table}[h]
+\centering
+\caption{Matched TinyShakespeare character-level language modeling (90/10 split, 1.12M chars).}
+\label{tab:lm}
+\small
+\begin{tabular}{l r r r r}
+\toprule
+Architecture & Params & Val BPC $\downarrow$ & Throughput (tok/s) $\uparrow$ & Wall Time \\
+\midrule
+Transformer (SDPA+RoPE) & 3,197,696 & 2.2635 & 122,006 & 40.3\,s \\
+Std DeltaNet ($\beta \in (0, 1)$) & 3,205,920 & 2.1949 & 160,070 & 30.7\,s \\
+\textbf{DF Householder ($\beta \in (0, 2)$)} & 3,205,920 & \textbf{2.1930} & \textbf{160,428} & \textbf{30.6\,s} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.68\linewidth]{figures/fig3_lm_loss_curves.pdf}
+\caption{Validation bits-per-character (BPC) on TinyShakespeare across 600 training steps.}
+\label{fig:lm}
+\end{figure}
+
+\subsection{Formal Chomsky State-Tracking & Length Generalization}
+Models ($d_{\mathrm{model}}=128, n_{\mathrm{heads}}=4, d_{\mathrm{head}}=32, n_{\mathrm{layers}}=2$) are trained strictly on $T_{\mathrm{train}}$ and evaluated at $1\times$, $2\times$, and $4\times$ sequence length.
+
+\begin{table}[h]
+\centering
+\caption{Last-token (and all-token) accuracy (\%) under $1\times/2\times/4\times$ length extrapolation.}
+\label{tab:chomsky}
+\small
+\begin{tabular}{l c c c c}
+\toprule
+Task ($T_{\mathrm{train}} \to$ Eval) & Model & $1\times$ & $2\times$ & $4\times$ \\
+\midrule
+Parity $\mathbb{Z}_2$ ($16\to 64$) & Transformer & 49.0 (60.6) & 52.5 (55.9) & 52.3 (52.4) \\
+ & Std DeltaNet ($\beta\in(0,1)$) & 99.6 (100.0) & 52.3 (87.6) & 51.2 (68.7) \\
+ & \textbf{DF Householder ($\beta\in(0,2)$)} & \textbf{100.0} (100.0) & \textbf{98.8} (99.9) & \textbf{77.0} (94.0) \\
+\midrule
+Mod-5 $\mathbb{Z}_5$ ($16\to 64$) & Transformer & 84.6 (93.7) & 20.1 (64.1) & 20.1 (42.4) \\
+ & Std DeltaNet ($\beta\in(0,1)$) & 97.5 (99.6) & 67.4 (91.8) & 24.6 (64.9) \\
+ & \textbf{DF Householder ($\beta\in(0,2)$)} & \textbf{100.0} (100.0) & \textbf{87.5} (97.8) & \textbf{29.9} (75.7) \\
+\midrule
+Non-Abelian $S_3$ ($16\to 64$) & Transformer & 17.6 (38.8) & 17.0 (28.2) & 17.0 (22.2) \\
+ & Std DeltaNet ($\beta\in(0,1)$) & 29.5 (64.7) & 20.3 (41.7) & 17.4 (29.0) \\
+ & \textbf{DF Householder ($\beta\in(0,2)$)} & \textbf{100.0} (100.0) & \textbf{100.0} (100.0) & \textbf{99.8} (99.9) \\
+\midrule
+MQAR ($64\to 256$) & Transformer & 100.0 (100.0) & 98.0 (99.7) & 96.7 (97.3) \\
+ & Std DeltaNet ($\beta\in(0,1)$) & 100.0 (100.0) & 100.0 (100.0) & 100.0 (100.0) \\
+ & \textbf{DF Householder ($\beta\in(0,2)$)} & \textbf{100.0} (100.0) & \textbf{100.0} (100.0) & \textbf{100.0} (100.0) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/fig2_chomsky_state_tracking.pdf}
+\caption{Chomsky state-tracking length generalization. Only Signed Householder-Gated DeltaNet ($\beta \in (0, 2)$) extrapolates non-Abelian $S_3$ composition to $4\times$ training length (99.8\% last-token, 99.9\% all-token accuracy).}
+\label{fig:chomsky}
+\end{figure}
+
+\section{Limitations and Honest Scope}
+\begin{itemize}
+    \item \textbf{Model and Dataset Scale:} Language-modeling experiments use a 3.2M-parameter character-level model on TinyShakespeare on a single 8.1\,GB laptop GPU. Multi-GPU pretraining on 1B+ tokens (e.g., FineWeb/SlimPajama) is required before claiming frontier LLM parity.
+    \item \textbf{Flash-Linear-Attention Windows Baseline:} We installed \texttt{flash-linear-attention~0.6.2} with \texttt{triton~3.9.0} and implemented the \texttt{allow\_neg\_eigval=True} benchmark hook directly inside \texttt{benchmark/bench\_wy\_sota\_showdown.py}. On Windows, Triton's bundled \texttt{tcc.exe} fails to JIT-compile \texttt{cuda\_utils.pyd} (\texttt{WinError 623: Illegal System DLL Relocation}), and MSVC \texttt{cl.exe} rejects Triton's hardcoded \texttt{-Wno-psabi} flag. Consequently, live \texttt{fla} numbers require running the identical script on Linux/A100/H100 hardware.
+    \item \textbf{WY Workspace Memory:} With liveness-based buffer aliasing and two tiny $O(BHTD)$ recompute kernels, \texttt{gated\_delta\_wy.cu} reduces workspace VRAM by $2.11\times$ (from $4.37$\,GB down to $2.07$\,GB at $BH=32, T=16{,}384$; $3.50$\,GB total including PyTorch I/O tensors). Storing BF16 intermediates is straightforward future work to cut VRAM another $2\times$.
+\end{itemize}
+
+\section{Reproducibility}
+All numbers and figures are generated directly from:
+\begin{verbatim}
+cargo test --release -p darkforest-core --features cuda --lib gated_delta
+scripts/build_python.ps1
+PYTHONPATH=darkforest-py/python python benchmark/bench_wy_sota_showdown.py
+PYTHONPATH=darkforest-py/python python benchmark/train_householder_llm_suite.py
+\end{verbatim}
+
+\end{document}
