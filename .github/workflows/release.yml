@@ -69,7 +69,7 @@ jobs:
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/build_release_bundle.ps1 -CpuOnly
-          Compress-Archive -Force -Path dist/darkforest-qec-1.2.0-win64/* -DestinationPath "${{ matrix.archive }}"
+          Compress-Archive -Force -Path dist/darkforest-qec-1.3.0-win64/* -DestinationPath "${{ matrix.archive }}"
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}

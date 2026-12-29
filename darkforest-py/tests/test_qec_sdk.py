@@ -52,7 +52,7 @@ def test_exports_and_metadata():
         assert hasattr(darkforest, sym), f"missing export: {sym}"
         assert sym in darkforest.__all__
 
-    assert darkforest.version() == "1.2.0"
+    assert darkforest.version() == "1.3.0"
     assert "production" in darkforest.status().lower()
     assert isinstance(darkforest.has_cuda(), bool)
     assert "loss=" in darkforest.smoke_test()
