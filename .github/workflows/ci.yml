@@ -51,7 +51,23 @@ jobs:
         run: cargo xtask build-python
 
       - name: Verify Willow Dataset Checksums (SHA-256)
-        run: python -c "import pathlib, hashlib; lines=[l.strip() for l in pathlib.Path('data/WILLOW_SHA256SUMS.txt').read_text().splitlines() if l.strip()]; assert len(lines)>=18, f'expected >=18 entries, got {len(lines)}'; checked=skipped=0; [((checked:=checked+1), (h==hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()) or (_ for _ in ()).throw(AssertionError(f'MISMATCH {p}'))) if pathlib.Path(p).exists() else (skipped:=skipped+1) for line in lines for h,p in [line.split(None,1)] if len(h)==64 and all(c in '0123456789abcdef' for c in h.lower()) or (_ for _ in ()).throw(AssertionError(f'BAD HASH {line}'))]; print(f'Willow SHA-256 manifest valid: verified {checked} present, skipped {skipped} absent external Zenodo files')"
+        shell: python
+        run: |
+          import hashlib, pathlib
+          lines = [l.strip() for l in pathlib.Path("data/WILLOW_SHA256SUMS.txt").read_text().splitlines() if l.strip()]
+          assert len(lines) >= 18, f"expected >=18 entries, got {len(lines)}"
+          checked = skipped = 0
+          for line in lines:
+              h, p = line.split(None, 1)
+              assert len(h) == 64 and all(c in "0123456789abcdef" for c in h.lower()), f"BAD HASH {line}"
+              fp = pathlib.Path(p)
+              if fp.exists():
+                  actual = hashlib.sha256(fp.read_bytes()).hexdigest()
+                  assert actual == h, f"MISMATCH {p}"
+                  checked += 1
+              else:
+                  skipped += 1
+          print(f"Willow SHA-256 manifest valid: verified {checked} present, skipped {skipped} absent external Zenodo files")
 
       - name: CLI Smoke Check
         run: cargo run --release -p darkforest-core --bin darkforest_cli -- --version
