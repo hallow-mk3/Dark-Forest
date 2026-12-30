@@ -5,7 +5,7 @@
 If you discover a memory-safety, FFI panic/UB, or security issue in Dark Forest
 (especially in `darkforest-core/src/quantum/qec_ffi.rs`, `darkforest-cuda`, or
 `darkforest-py`), please open a private GitHub Security Advisory on
-https://github.com/swasthikshetty-codez/Dark-Forest/security/advisories rather than a public issue.
+https://github.com/Entropy-surf/Dark-Forest/security/advisories rather than a public issue.
 
 ## Supported Versions
 

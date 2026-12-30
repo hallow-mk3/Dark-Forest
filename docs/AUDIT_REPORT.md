@@ -1,6 +1,6 @@
 # Comprehensive Codebase Audit: Flaws, Vulnerabilities, and Fabrication Analysis
 
-**Target Repository**: Dark Forest (`https://github.com/swasthikshetty-codez/Dark-Forest`)  
+**Target Repository**: Dark Forest (`https://github.com/Entropy-surf/Dark-Forest`)  
 **Audit Scope**: Rust Core (`darkforest-core`), CUDA Kernels (`darkforest-cuda`), Python Bindings (`darkforest-py`), Benchmark Harnesses (`benchmark/`, `scripts/`, `tests/`), and Research Documentation (`docs/RESEARCH_PAPER.md`, `docs/FRAMEWORK_COMPARISON.md`, `RELEASE_NOTES.md`).  
 **Audit Date**: November 2026  
 **Auditor**: Systems & Security Engineering Audit

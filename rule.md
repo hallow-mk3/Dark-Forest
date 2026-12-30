@@ -1,7 +1,7 @@
 # Dark-Forest Project Rules
 
 ## Project Overview
-**Dark-Forest** is a compiled Rust & CUDA autograd engine uniting **AI training** and **noisy quantum hardware physics** (cloned from `https://github.com/swasthikshetty-codez/Dark-Forest`). Built on a deterministic, zero-surprise Rust tensor/autograd core with optional CUDA acceleration, it powers both static-graph AI/LLM runtimes (`StaticGPT2`, fused attention) and hybrid AI × Quantum Physics (`ComplexValue` Wirtinger autograd, `f64` Heisenberg-picture adjoint Lindblad solvers, hidden-TLS discovery, and microsecond neural quantum pulse compilers).
+**Dark-Forest** is a compiled Rust & CUDA autograd engine uniting **AI training** and **noisy quantum hardware physics** (cloned from `https://github.com/Entropy-surf/Dark-Forest`). Built on a deterministic, zero-surprise Rust tensor/autograd core with optional CUDA acceleration, it powers both static-graph AI/LLM runtimes (`StaticGPT2`, fused attention) and hybrid AI × Quantum Physics (`ComplexValue` Wirtinger autograd, `f64` Heisenberg-picture adjoint Lindblad solvers, hidden-TLS discovery, and microsecond neural quantum pulse compilers).
 
 ---
 
