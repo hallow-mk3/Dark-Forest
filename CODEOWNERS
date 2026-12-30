@@ -1,0 +1,6 @@
+# Default repository ownership. Add co-maintainers here as contributors join.
+* @hallow-mk3
+/darkforest-cuda/ @hallow-mk3
+/darkforest-core/src/quantum/ @hallow-mk3
+/darkforest-py/ @hallow-mk3
+/xtask/ @hallow-mk3

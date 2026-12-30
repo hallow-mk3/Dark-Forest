@@ -13,7 +13,7 @@
 //!     matched edge crossing the commit seam (`r_u < F <= r_v`)
 //!   - Tracks per-commit and per-round latency telemetry (`mean`, `p95`, moving defect rate).
 
-use crate::quantum::blossom_mwpm::solve_surface_code_mwpm;
+use crate::quantum::mwpm_sparse::solve_pruned_components_mwpm_ws;
 use crate::quantum::hypergraph_decoder::{
     BpWorkspace, CircuitBeliefMatchingDecoder, HeapItem, MwpmWorkspace, ProductionQecDecoder,
 };
@@ -656,7 +656,8 @@ impl StreamingQecDecoder {
                 parents.push(par);
             }
 
-            let partner = solve_surface_code_mwpm(&pair_d, &bnd_d);
+            let mut partner = Vec::new();
+            solve_pruned_components_mwpm_ws(&pair_d, &bnd_d, &mut self.mwpm_ws.blossom, &mut partner);
             for i in 0..m {
                 let u = defects[i];
                 let ru = self.prim_to_slot_round[u].1;

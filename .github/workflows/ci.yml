@@ -36,62 +36,25 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Python test dependencies
-        run: python -m pip install --upgrade pip pytest numpy
-
-      - name: Rustfmt Check
-        run: cargo fmt --all -- --check
-        continue-on-error: true
+      - name: Install Python build & test dependencies
+        run: python -m pip install --upgrade pip pytest numpy maturin
 
       - name: Cargo Check Workspace
         run: cargo check --workspace --all-targets
 
-      - name: Core Unit Tests (CPU)
-        run: cargo test --workspace --lib --verbose
-
-      - name: Integration & Quantum + AI Autograd Suite (Release, 34 quantum tests + QEC product & ML tests)
-        run: cargo test --release -p darkforest-core --tests
-
-      - name: Build Shared C99 Library & CLI
+      - name: Run Rust Tests & Verify C99 ABI (unified xtask)
         run: |
-          cargo build --release -p darkforest-core --lib
-          cargo build --release -p darkforest-core --bin darkforest_cli
+          cargo xtask test
+          cargo xtask verify-c99
+
+      - name: Build & Test Python SDK (maturin + pytest)
+        run: cargo xtask build-python
+
+      - name: Verify Willow Dataset Checksums (SHA-256)
+        run: python -c "import pathlib, hashlib; ok=True; [print('MISS', p) or globals().__setitem__('ok', False) for line in pathlib.Path('data/WILLOW_SHA256SUMS.txt').read_text().splitlines() if line.strip() for h, p in [line.split(None, 1)] if not pathlib.Path(p).exists() or hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() != h]; assert ok"
 
       - name: CLI Smoke Check
         run: cargo run --release -p darkforest-core --bin darkforest_cli -- --version
-
-      - name: C99 FFI Smoke Test (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          cc -O2 -Idarkforest-core/include darkforest-core/examples/c_qec_smoke.c \
-            -Ltarget/release -ldarkforest_core -Wl,-rpath,"$(pwd)/target/release" \
-            -o /tmp/c_qec_smoke
-          /tmp/c_qec_smoke
-
-      - name: C99 FFI Smoke Test (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          cl /nologo /TC /O2 /Idarkforest-core\include darkforest-core\examples\c_qec_smoke.c /Fe:%TEMP%\c_qec_smoke.exe /link target\release\darkforest_core.dll.lib
-          set "PATH=%CD%\target\release;%PATH%"
-          %TEMP%\c_qec_smoke.exe
-
-      - name: Build Python Extension & Run Pytest (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          cargo build --release -p darkforest-py --features python
-          if [ -f target/release/libdarkforest_py.so ]; then
-            cp target/release/libdarkforest_py.so darkforest-py/python/darkforest/_darkforest_py.so
-          elif [ -f target/release/libdarkforest_py.dylib ]; then
-            cp target/release/libdarkforest_py.dylib darkforest-py/python/darkforest/_darkforest_py.so
-          fi
-          PYTHONPATH=darkforest-py/python pytest -v darkforest-py/tests/test_qec_sdk.py
-
-      - name: Build Python Extension & Run Pytest (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          powershell -ExecutionPolicy Bypass -File scripts/build_python.ps1 -CpuOnly
 
       - name: Mathematical Gradient Check Binary
         run: cargo run --release --bin grad_check

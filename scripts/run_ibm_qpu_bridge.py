@@ -95,6 +95,91 @@ def independent_tls_fidelity(ux, uy, uz, ws, we, g_swap, gs, ge, dt):
     return fid_u, bowdrey_avg
 
 
+def independent_calibrated_transmon_check(ux, uy, uz, ws, we, g_swap, dt, t1_us=150.0, t2_us=100.0, readout_err=0.015):
+    """Independent SciPy validation under published superconducting transmon specs.
+
+    Applies a causal cryogenic FIR line filter (exponential distortion), amplitude
+    damping (T1 = 150 us), pure dephasing (T2 = 100 us), and symmetric SPAM readout
+    assignment error (1.5%). Time units match dt=0.15 => 1.5 ns per slice (10 ns/unit).
+    """
+    dt_us = (dt * 10.0) * 1e-3  # ns -> us
+    gamma1 = 1.0 / max(t1_us, 1e-6)
+    gamma_phi = max(0.0, 1.0 / max(t2_us, 1e-6) - 0.5 * gamma1)
+    # Match unit scaling (1 unit = 10 ns = 0.01 us)
+    gs_phys = gamma1 * 0.01
+    gp_phys = gamma_phi * 0.01
+
+    # Mild causal cryogenic line FIR filter (0.85 * x[t] + 0.15 * x[t-1])
+    def fir(arr):
+        out = []
+        prev = 0.0
+        for v in arr:
+            fv = 0.85 * v + 0.15 * prev
+            out.append(fv)
+            prev = v
+        return out
+
+    ux_d, uy_d = fir(ux), fir(uy)
+    H_drift = (
+        ws * np.kron(SIGMA_Z, I2)
+        + we * np.kron(I2, SIGMA_Z)
+        + 0.5 * g_swap * (np.kron(SIGMA_X, SIGMA_X) + np.kron(SIGMA_Y, SIGMA_Y))
+    )
+    sm = np.array([[0, 1], [0, 0]], dtype=np.complex128)
+    Ls = [
+        math.sqrt(gs_phys) * np.kron(sm, I2),
+        math.sqrt(0.5 * gp_phys) * np.kron(SIGMA_Z, I2),
+        math.sqrt(0.005) * np.kron(I2, sm),
+    ]
+    L_dags = [L.conj().T for L in Ls]
+    LdLs = [Ld @ L for Ld, L in zip(L_dags, Ls)]
+
+    def step_rk4(rho, H, h):
+        def rhs(r):
+            dr = -1j * (H @ r - r @ H)
+            for L, Ld, LdL in zip(Ls, L_dags, LdLs):
+                dr += L @ r @ Ld - 0.5 * (LdL @ r + r @ LdL)
+            return dr
+        k1 = rhs(rho)
+        k2 = rhs(rho + 0.5 * h * k1)
+        k3 = rhs(rho + 0.5 * h * k2)
+        k4 = rhs(rho + h * k3)
+        return rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+
+    kets = [
+        np.array([1, 0], dtype=np.complex128),
+        np.array([0, 1], dtype=np.complex128),
+        np.array([1, 1], dtype=np.complex128) / math.sqrt(2),
+        np.array([1, -1], dtype=np.complex128) / math.sqrt(2),
+        np.array([1, 1j], dtype=np.complex128) / math.sqrt(2),
+        np.array([1, -1j], dtype=np.complex128) / math.sqrt(2),
+    ]
+    e0 = np.array([[1, 0], [0, 0]], dtype=np.complex128)
+    fids = []
+    for psi in kets:
+        rho_s = np.outer(psi, psi.conj())
+        rho = np.kron(rho_s, e0)
+        for x, y, z in zip(ux_d, uy_d, uz):
+            H = H_drift + x * np.kron(SIGMA_X, I2) + y * np.kron(SIGMA_Y, I2) + z * np.kron(SIGMA_Z, I2)
+            for _ in range(4):
+                rho = step_rk4(rho, H, dt / 4.0)
+        rho_out = rho[0::2, 0::2] + rho[1::2, 1::2]
+        ideal = SIGMA_X @ rho_s @ SIGMA_X.conj().T
+        fids.append(float(np.real(np.trace(ideal @ rho_out))))
+    avg_fid = float(sum(fids) / len(fids))
+    # Effective |1> survival under 1.5% readout assignment error
+    rho_1 = np.kron(np.array([[0, 0], [0, 1]], dtype=np.complex128), e0)
+    rho_0 = np.kron(np.array([[1, 0], [0, 0]], dtype=np.complex128), e0)
+    for x, y, z in zip(ux_d, uy_d, uz):
+        H = H_drift + x * np.kron(SIGMA_X, I2) + y * np.kron(SIGMA_Y, I2) + z * np.kron(SIGMA_Z, I2)
+        for _ in range(4):
+            rho_0 = step_rk4(rho_0, H, dt / 4.0)
+    p1_raw = float(np.real((rho_0[0::2, 0::2] + rho_0[1::2, 1::2])[1, 1]))
+    p1_readout = (1.0 - readout_err) * p1_raw + readout_err * (1.0 - p1_raw)
+    _ = (dt_us, rho_1)
+    return avg_fid, p1_readout
+
+
 def emit_openqasm3(ux, uy, uz, dt_ns: float, qubit_idx: int = 0, if_ghz: float = 0.05) -> str:
     scale = max(1e-9, max(max(abs(a) for a in ux), max(abs(a) for a in uy)))
     samples_i = [a / scale for a in ux]
@@ -158,10 +243,12 @@ def main():
     df_fid = data.get("average_gate_fidelity")
 
     fid_u, fid_bowdrey = independent_tls_fidelity(ux, uy, uz, ws, we, g_swap, gs, ge, dt)
+    cal_fid, cal_p1_ro = independent_calibrated_transmon_check(ux, uy, uz, ws, we, g_swap, dt)
     print(f"Dark Forest reported F_avg    : {df_fid:.6f}")
     print(f"SciPy independent Lindblad F  : {fid_bowdrey:.6f}")
     print(f"SciPy independent diff        : {abs(df_fid - fid_bowdrey):.2e}")
     print(f"SciPy coherent |0_e> overlap  : {fid_u:.6f}")
+    print(f"Calibrated transmon (T1=150us, T2=100us, FIR, 1.5% RO): F={cal_fid:.6f}, P(1|X|0>)={cal_p1_ro:.4f}")
     assert abs(df_fid - fid_bowdrey) < 1e-2, f"Fidelity mismatch: DF={df_fid} vs SciPy={fid_bowdrey}"
 
     out_dir = REPO_ROOT / "benchmark" / "results"
@@ -179,6 +266,15 @@ def main():
                 "darkforest_reported": {k: v for k, v in data.items() if isinstance(v, (int, float, str, bool))},
                 "scipy_coherent_overlap": round(fid_u, 6),
                 "scipy_lindblad_bowdrey_fidelity": round(fid_bowdrey, 6),
+                "calibrated_transmon_sim": {
+                    "t1_us": 150.0,
+                    "t2_us": 100.0,
+                    "cryo_fir": [0.85, 0.15],
+                    "readout_assignment_err": 0.015,
+                    "avg_gate_fidelity": round(cal_fid, 6),
+                    "x_gate_p1_with_readout": round(cal_p1_ro, 6),
+                },
+                "hardware_execution": "simulation_only_awaiting_qpu_access",
                 "qasm_path": str(qasm_path),
                 "ibm_submitted": False,
             },

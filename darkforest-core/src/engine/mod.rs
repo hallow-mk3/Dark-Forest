@@ -17,6 +17,7 @@ pub mod paged_kv;
 pub mod safetensors;
 pub mod static_gpt2;
 pub mod tokenizer;
+pub mod wgpu_delta;
 
 pub use config::EngineConfig;
 pub use delta_memory::{DeltaMemoryCache, DeltaMemoryConfig, DifferentiableDeltaMemoryCell};
@@ -39,6 +40,11 @@ pub use paged_kv::{KVDtype, PagedKVCache, PagedKVPool, SequenceBlockTable};
 pub use safetensors::{load_gpt2_safetensors, save_gpt2_safetensors, SafeTensorsFile, TensorMeta};
 pub use static_gpt2::StaticGPT2;
 pub use tokenizer::{BPETokenizer, ByteTokenizer, CharTokenizer, Tokenizer};
+pub use wgpu_delta::{ComputeBackendKind, CpuGatedDeltaBackend, GatedDeltaBackend};
+#[cfg(feature = "cuda")]
+pub use wgpu_delta::CudaGatedDeltaBackend;
+#[cfg(feature = "wgpu")]
+pub use wgpu_delta::{WgpuGatedDeltaBackend, WgpuMatmulBackend};
 
 use anyhow::Result;
 use std::path::Path;

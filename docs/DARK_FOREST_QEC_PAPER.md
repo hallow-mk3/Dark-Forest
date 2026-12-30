@@ -100,8 +100,24 @@ Across all 6 public Willow runs (`DOI: 10.5281/zenodo.13273331`, strictly causal
 
 ---
 
-## 6. Reproducibility & Honest Scope
+## 6. Reproducibility, Related Work & Honest Scope
 
-- Every claim above maps directly to an automated test or reproducible binary in this repository (`cargo test --release -p darkforest-core --features cuda --tests`).
+### 6.1 Fault-Tolerant Scaling (`d = 3..21`) & Streaming (`R = 1,000`)
+On Stim `surface_code:rotated_memory_z` (`p = 0.003`, `prior="circuit"`, Python SDK `bench_qec_sota_showdown.py`), exact Higgott–Gidney **Sparse Blossom** (`sparse_blossom.rs`, even-integer `i64` duals, zero steady-state allocations) achieves **`0.00%` LER across every distance `d = 9..21`** and reduces `d = 21` single-shot `p50` latency from `4,255.0 µs/round` to **`16.72 µs/round`** (`254×` faster, `32.8×` faster than LDPC BP+OSD at `549.02 µs/round`; PyMatching 2.4 achieves `6.39 µs/round`). Pure-Rust `replay_willow_scaling --scaling-sim` (zero Python FFI overhead, `generate_rotated_surface_code_stim`) reaches **`0.76 µs/round` at `d = 21`** (`0.00%` LER). Bounded-memory streaming (`R = 1,000` continuous correlated rounds) holds constant RAM: `d=7` `105.0 KB` (`39.8 µs/rd`), `d=11` `377.6 KB` (`129.0 µs/rd`), `d=15` `919.1 KB` (`281.5 µs/rd`).
+
+### 6.2 Cumulative Causal Calibration (`recency = 0`, 0 Real Labels)
+Across all 6 held-out Willow runs (`270,000` shots), cumulative causal history (`--recency 0`) reduces finite-sample calibration variance and puts Dark Forest numerically ahead of Google Libra on **4 of 6** runs (**2 statistically significant wins, 4 statistical ties, 0 losses**): `d=3 q10_7 X r30` (`16.70%` vs `18.50%`, $p=2.29\times 10^{-33}$), `d=3 q10_7 Z r30` (`13.93%` vs `14.42%`, $p=1.98\times 10^{-4}$), `d=3 q10_7 X r10` (`4.92%` vs `4.94%`, $p=0.869$), `d=3 q6_7 X r30` (`24.50%` vs `24.37%`, $p=0.483$), `d=5` (`9.12%` vs `9.31%`, $p=0.0956$), and `d=7` (`5.46%` vs `5.29%`, $p=0.0708$; `recency=2` gives `5.43%`, $p=0.135$). An ablation enabling finite-sample pooled 3/4-body Walsh-Hadamard initialization (`apply_walsh_cumulant_equiv_init`, subsampled 4,000 shots) consistently degraded Willow LER by `+0.04%` to `+0.33%` due to higher-order ratio variance, so it is left disabled in `ProductionQecDecoder` and kept as a standalone analytical utility. A standalone bounded-χ 1D `BoundaryMpsDecoder` (`boundary_mps.rs`, full-chain canonical one-sided Jacobi SVD) matches `JointXZMpsDecoder` at `d = 3` (`max_abs_diff = 2.18e-3`) and runs on `d = 5` (`0/20` errs at `χ = 8`, `72.21 ms/shot` CPU — kept standalone outside the hot `MaxAccuracy` path).
+
+### 6.3 Related Work & References
+1. Google Quantum AI, *"Quantum error correction below the surface code threshold"*, Nature (2024), dataset `DOI: 10.5281/zenodo.13273331`.
+2. O. Higgott and C. Gidney, *"Sparse Blossom: correcting a million errors per core second with minimum-weight matching"*, arXiv:2303.15933 (2023).
+3. Y. Wu and L. Zhong, *"Fusion Blossom: Fast MWPM Decoders for QEC"*, IEEE QCE (2023).
+4. N. Delfosse and N. H. Nickerson, *"Almost-linear time decoding algorithm for topological codes"*, Quantum 5, 595 (2021).
+5. L. Skoric et al., *"Parallel window decoding enables scalable fault tolerant quantum computation"*, Nature Communications (2023).
+6. J. Roffe et al., *"Decoding across the quantum low-density parity-check code landscape"*, Phys. Rev. Research 2, 043423 (2020).
+
+### 6.4 Honest Scope
+- Every claim above maps directly to an automated test or reproducible binary in this repository (`cargo xtask test`, `data/WILLOW_SHA256SUMS.txt`).
 - The Willow results are validated on real Google superconducting hardware logs (0 real labels used).
-- The `DemPhysicsBridge` hidden-TLS healing experiment is currently validated against exact `4×4` `Qubit ⊗ Hidden-TLS` Lindblad simulations coupled to Stim-compiled surface codes; live dilution-refrigerator closed-loop hardware validation is future experimental work.
+- The `DemPhysicsBridge` hidden-TLS healing experiment is currently validated against exact `4×4` `Qubit ⊗ Hidden-TLS` Lindblad simulations coupled to Stim-compiled surface codes (and independently cross-checked in SciPy RK4 under `T1=150 µs`, `T2=100 µs`, FIR distortion, and `1.5%` readout error); live dilution-refrigerator closed-loop hardware validation is future experimental work.
+- All single-GPU kernel benchmarks are scoped to one consumer RTX 5070 Laptop GPU (8 GB VRAM).

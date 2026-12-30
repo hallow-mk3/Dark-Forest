@@ -1,68 +1,55 @@
-# Signed Householder-Gated DeltaNet: Exact Spectral-Stable Group State Tracking with an $O(1)$-SMEM Chunk-Checkpointed Adjoint CUDA Kernel
+# Signed Householder-Gated DeltaNet: Systems & Exact-Adjoint CUDA Kernels
 
-**Abstract.** Linear-time state-space models (Mamba, GLA) and standard DeltaNet variants constrain state-transition eigenvalues to the positive interval $[0, 1]$, preventing them from representing sign-flipping finite-group actions such as running binary parity ($\mathbb{Z}_2$) with length generalization. We introduce **Signed Householder-Gated DeltaNet** in Dark Forest, combining per-token data-dependent retention $\alpha_t \in (0, 1)$ and **signed Householder write/reflection rates $\beta_t \in (0, 2)$** with a **single-kernel fused on-chip shared-memory (SMEM) forward pass and exact chunk-checkpointed reverse-mode adjoint CUDA kernel (`gated_delta_scan.cu`)**. On running binary parity trained strictly on $T \le 16$ bits (with identical initial bit-0 and bit-1 gates), Dark Forest learns exact algebraic identity/reflection gates (`beta = (0.037, 1.906)`) and achieves **`100.00%` accuracy at `T = 16, 32, 64` (`4×` length generalization) and `85.55%` at `T = 128` (`8×`)**, while positive-eigenvalue DeltaNet ($\beta \le 1$) remains at chance (`50.39%–50.98%`). On an NVIDIA RTX 5070 (`sm_120`, 8 GB VRAM), our exact adjoint kernel matches PyTorch 2.11+cu128 autograd to **`2.38e-7 – 1.19e-6`** max absolute error across all 6 forward/gradient tensors while running **`81.9×–210.7×` faster (`4.9×–8.4×` less VRAM)** inside physical VRAM (`T = 512..8,192`) and finishing `T = 16,384` in **`356.5 ms` (`1,192 MB`)** where PyTorch spills over PCIe at `10,208 MB` (**`5,559.8×` faster**).
+**Abstract.** We present Dark Forest's systems and CUDA implementation of **Signed Householder-Gated DeltaNet** — building directly on prior theoretical and architectural formulations by Grazzi et al. (ICLR 2025), Yang et al. (ICLR 2025), and Siems et al. (2025) — combining per-token retention $\alpha_t \in (0, 1)$ and signed Householder write/reflection rates $\beta_t \in (0, 2)$ with two custom CUDA primitives: (1) an **$O(1)$-SMEM chunk-checkpointed reverse-mode adjoint kernel (`gated_delta_scan.cu`)** and (2) a **cuBLAS chunkwise WY Tensor-Core kernel (`gated_delta_wy.cu`)**. On running binary parity trained strictly on $T \le 16$ bits (with identical initial bit-0 and bit-1 gates), the model learns `beta = (0.037, 1.906)` and reaches **`100.00%` accuracy at `T = 16, 32, 64` (`4×`) and `85.55%` at `T = 128` (`8×`)** (error drifts exponentially with $T$ because learned gates are approximate rather than exact `1.0` / `2.0`), while positive-eigenvalue DeltaNet ($\beta \le 1$) remains at chance (`50.39%–50.98%`). Across in-VRAM benchmarks on an NVIDIA RTX 5070 Laptop GPU (8 GB VRAM, PyTorch 2.11+cu128, `BH=32, D=64, C=64`), Dark Forest's Chunkwise WY kernel matches PyTorch autograd to **`2.38e-7 – 1.19e-6`** (sequential adjoint) and runs **`3.1×–19.8×` faster than vectorized PyTorch Chunkwise WY (FP32)**, crossing over PyTorch BF16 SDPA between `T = 4,096` and `T = 8,192` (**`2.87×` faster than BF16 SDPA at `T = 16,384`**).
 
 ---
 
-## 1. Mathematical Formulation & Theoretical Properties
+## 1. Related Work & Prior Art
 
-At each token $t = 0, \dots, T-1$ for head $h$ with fast-weight associative state $M_t \in \mathbb{R}^{D \times D}$ ($M_{-1} = 0$):
+The mathematical formulation implemented here is **not claimed as novel theory**; it builds directly on published literature:
+1. **Negative eigenvalues / $\beta_t \in [0, 2]$ in linear RNNs:** R. Grazzi, J. Siems, A. Zela, J. K. H. Franke, F. Hutter, and M. Pontil, *"Unlocking State-Tracking in Linear RNNs Through Negative Eigenvalues"*, ICLR (2025).
+2. **Gated Delta rule & chunkwise parallel algorithm:** S. Yang, J. Kautz, and A. Hatamizadeh, *"Gated Delta Networks: Improving Mamba2 with Delta Rule"*, ICLR (2025).
+3. **Generalized Householder products:** J. Siems et al., *"DeltaProduct: Improving State-Tracking in Linear RNNs via Householder Products"* (2025).
+
+Dark Forest's contribution is a **zero-Python Rust + multi-arch CUDA systems implementation** (`gated_delta_scan.cu` and `gated_delta_wy.cu`) exposed cleanly to PyTorch via `darkforest.torch_ops` with exact numerical gradient parity.
+
+---
+
+## 2. Mathematical Formulation (Summary)
+
+At each token $t = 0, \dots, T-1$ for head $h$ with fast-weight state $M_t \in \mathbb{R}^{D \times D}$ ($M_{-1} = 0$):
 $$\tilde{q}_t = \frac{q_t}{\sqrt{\|q_t\|_2^2 + \varepsilon}}, \qquad \tilde{k}_t = \frac{k_t}{\sqrt{\|k_t\|_2^2 + \varepsilon}}, \qquad \varepsilon = 10^{-5}$$
 $$o_t = \tilde{q}_t^\top M_{t-1}, \qquad \hat{v}_t = \tilde{k}_t^\top M_{t-1}, \qquad e_t = v_t - \alpha_t \hat{v}_t$$
 $$M_t = \alpha_t M_{t-1} + \beta_t \tilde{k}_t e_t^\top = \underbrace{\alpha_t\left(I - \beta_t \tilde{k}_t \tilde{k}_t^\top\right)}_{H_t} M_{t-1} + \beta_t \tilde{k}_t v_t^\top$$
 
-### Theorem 1 (Spectral Stability for Signed Householder Range $\beta_t \in [0, 2]$)
-For any unit-bounded vector $\|\tilde{k}_t\|_2 \le 1$, any retention $\alpha_t \in (0, 1]$, and any $\beta_t \in [0, 2]$, the homogeneous transition matrix $H_t = \alpha_t (I - \beta_t \tilde{k}_t \tilde{k}_t^\top)$ satisfies $\|H_t\|_2 \le \alpha_t \le 1$.
-
-*Proof.* $H_t$ is symmetric. On $\tilde{k}_t^\perp$, every eigenvalue equals $\alpha_t \in (0, 1]$. Along $\tilde{k}_t$, the unique remaining eigenvalue is
-$$\lambda_{\parallel} = \alpha_t \left(1 - \beta_t \|\tilde{k}_t\|_2^2\right).$$
-Since $0 \le \beta_t \|\tilde{k}_t\|_2^2 \le 2$, we have $-1 \le 1 - \beta_t \|\tilde{k}_t\|_2^2 \le 1$, so $|\lambda_{\parallel}| \le \alpha_t \le 1$. Therefore $\|H_t\|_2 = \max_i |\lambda_i(H_t)| \le \alpha_t \le 1$. $\square$
-
-### Theorem 2 (Exact $\mathbb{Z}_2$ Parity Reflection vs. Positive-Eigenvalue Impossibility)
-For $v_t = 0$, $\alpha_t = 1$, and a constant direction $k$:
-- At $\beta_0 = 0$: $H_0 = I$ (identity action on `0` bits).
-- At $\beta_1 = 2$: $H_1 = I - 2\tilde{k}\tilde{k}^\top$ (exact Householder reflection with eigenvalue $-1$ along $\tilde{k}$).
-
-Hence composing $H_{x_{T-1}} \cdots H_{x_0}$ maps $M_0 \mapsto (-1)^{\sum_t x_t} M_0$ exactly for **arbitrary** sequence length $T$. Conversely, when $\beta_t \in [0, 1]$ and $M$ operates over a single scalar reflection mode, every eigenvalue satisfies $\lambda \ge 0$, so the homogeneous product $\prod_t H_t$ can only monotonically contract toward $0$ and cannot invert state sign for arbitrary-length parity.
+For $\|\tilde{k}_t\|_2 \le 1$, $\alpha_t \in (0, 1]$, and $\beta_t \in [0, 2]$, $\|H_t\|_2 \le \alpha_t \le 1$. Exact $\mathbb{Z}_2$ reflection occurs at $\alpha = 1, \beta = 2$; continuous gradient descent learns approximate gates, which explains the observed drift by `T = 128`.
 
 ---
 
-## 2. Exact $O(1)$-SMEM Chunk-Checkpointed Reverse-Mode Adjoint
+## 3. Exact $O(1)$-SMEM Chunk-Checkpointed Reverse-Mode Adjoint
 
 Implemented in `darkforest-cuda/kernels/gated_delta_scan.cu` (`1` block per `(batch, head)`, `D` threads per block):
-- **Forward SMEM**: `(D² + 5D) × 4 B` (`17.3 KB` at `D = 64`). Saves **1 checkpoint per `C = 64` tokens** (`64×` fewer stored state matrices than naive unrolled autograd).
-- **Backward SMEM**: `(2D² + 11D) × 4 B` (`34.8 KB` at `D = 64`, fits inside standard `48 KB` CUDA SMEM) plus ONE fixed-size global chunk replay buffer `[BH, C, D, D]` independent of $T$.
-
-For each token $t$ in reverse inside chunk $c$, given $\bar{o}_t = \partial L / \partial o_t$, $\bar{M}_t = \partial L / \partial M_t$, and replayed $M_{t-1}$:
-$$\begin{aligned}
-g_{e,t} &= \bar{M}_t^\top \tilde{k}_t, & \bar{v}_t &= \beta_t g_{e,t}, & \bar{\hat{v}}_t &= -\alpha_t \bar{v}_t, \\
-\bar{\beta}_t &= g_{e,t}^\top e_t, & \bar{\alpha}_t &= \langle \bar{M}_t, M_{t-1} \rangle_F - \bar{v}_t^\top \hat{v}_t, \\
-\bar{\tilde{q}}_t &= M_{t-1} \bar{o}_t, & \bar{\tilde{k}}_t &= \beta_t \bar{M}_t e_t + M_{t-1} \bar{\hat{v}}_t, \\
-\bar{q}_t &= \text{inv\_q}\bigl(\bar{\tilde{q}}_t - (\bar{\tilde{q}}_t^\top \tilde{q}_t)\tilde{q}_t\bigr), &
-\bar{k}_t &= \text{inv\_k}\bigl(\bar{\tilde{k}}_t - (\bar{\tilde{k}}_t^\top \tilde{k}_t)\tilde{k}_t\bigr), \\
-\bar{M}_{t-1} &= \alpha_t \bar{M}_t + \tilde{q}_t \bar{o}_t^\top + \tilde{k}_t \bar{\hat{v}}_t^\top.
-\end{aligned}$$
+- **Forward SMEM**: `(D² + 5D) × 4 B` (`17.3 KB` at `D = 64`). Saves 1 checkpoint per `C = 64` tokens.
+- **Backward SMEM**: `(2D² + 11D) × 4 B` (`34.8 KB` at `D = 64`) plus one fixed-size chunk replay buffer `[BH, C, D, D]`.
 
 ---
 
-## 3. Empirical Results (All Live & Reproducible)
+## 4. Empirical Results (Honest In-VRAM Benchmarks)
 
-### 3.1 Algorithmic Parity & `8×` Length Generalization
+### 4.1 Algorithmic Parity & Length Generalization
 Reproduce with: `cargo run --release -p darkforest-core --features cuda --bin bench_householder_ai`  
-Both models trained strictly on lengths $T \le 16$ (`1,200` steps × batch `16`, identical bit-0/bit-1 initial gates, `69.0 ms` total for both models):
-- **Standard DeltaNet (`beta <= 1`) learned gates**: `alpha = (0: 1.000, 1: 0.000)`, `beta = (0: 0.004, 1: 0.407)`
-- **Householder DeltaNet (`beta <= 2`) learned gates**: `alpha = (0: 0.999, 1: 0.996)`, `beta = (0: 0.037, 1: 1.906)`
+Both models trained strictly on lengths $T \le 16$ (`1,200` steps × batch `16`, identical initial gates):
+- **Standard DeltaNet ($\beta \le 1$) learned gates**: `alpha = (0: 1.000, 1: 0.000)`, `beta = (0: 0.004, 1: 0.407)`
+- **Householder DeltaNet ($\beta \le 2$) learned gates**: `alpha = (0: 0.999, 1: 0.996)`, `beta = (0: 0.037, 1: 1.906)`
 
-| Test Length | Scale | Standard DeltaNet ($\beta \le 1$) | **Dark Forest Householder ($\beta \le 2$)** |
+| Test Length | Scale | Standard DeltaNet ($\beta \le 1$) | **Householder ($\beta \le 2$)** |
 |---:|---:|---:|---:|
 | `T = 16` | `1×` | `50.98%` | **`100.00%`** |
 | `T = 32` | `2×` | `50.39%` | **`100.00%`** |
 | `T = 64` | `4×` | `50.98%` | **`100.00%`** |
 | `T = 128` | `8×` | `50.59%` | **`85.55%`** |
 
-### 3.2 Exact Gradient Parity vs. PyTorch 2.11+cu128 Autograd (`BH=4, T=130, D=32, C=32, β ∈ [0.10, 1.95]`)
-Reproduce with: `PYTHONPATH=darkforest-py/python python benchmark/bench_ai_breakthrough.py`
-
+### 4.2 Exact Gradient Parity vs. PyTorch 2.11+cu128 Autograd (`BH=4, T=130, D=32, C=32, β ∈ [0.10, 1.95]`)
 | Tensor | Max Abs Error |
 |---|---:|
 | `Out` | **`2.98e-07`** |
@@ -72,14 +59,20 @@ Reproduce with: `PYTHONPATH=darkforest-py/python python benchmark/bench_ai_break
 | `dAlphas` | **`1.19e-06`** |
 | `dBetas` | **`4.77e-07`** |
 
-### 3.3 RTX 5070 `sm_120` Showdown (`BH=32, D=64, C=64`, Full Forward + Backward)
-| Seq Len `T` | PyTorch 2.11 CUDA (ms) | PyTorch VRAM (MB) | **Dark Forest CUDA (ms)** | **DF VRAM (MB)** | **Speedup** | **VRAM Saving** |
-|---:|---:|---:|---:|---:|---:|---:|
-| `512` | `827.58` | `336.4` | **`8.304`** | **`68.25`** | **`99.7×`** | **`4.9×`** |
-| `1,024` | `1,589.61` | `657.2` | **`19.402`** | **`104.50`** | **`81.9×`** | **`6.3×`** |
-| `2,048` | `3,919.67` | `1,339.2` | **`39.287`** | **`177.00`** | **`99.8×`** | **`7.6×`** |
-| `4,096` | `10,143.14` | `2,606.2` | **`92.025`** | **`322.00`** | **`110.2×`** | **`8.1×`** |
-| `8,192` | `33,077.67` | `5,140.2` | **`156.967`** | **`612.00`** | **`210.7×`** | **`8.4×`** |
-| `16,384` | `1,982,184.62`* | `10,208.2`* | **`356.523`** | **`1,192.00`** | **`5,559.8×`*** | **`8.6×`** |
+### 4.3 Apples-to-Apples In-VRAM Benchmark (`BH=32, D=64, C=64`, Full Forward + Backward)
+Reproduce with: `python benchmark/bench_wy_sota_showdown.py`  
+All timings are warmed-up CUDA-event medians (5 runs) on a single **NVIDIA GeForce RTX 5070 Laptop GPU (8 GB VRAM)**, PyTorch `2.11.0+cu128`, Dark Forest `1.3.0`. Data saved in [benchmark/results/ai_wy_sota_showdown.json](../benchmark/results/ai_wy_sota_showdown.json). **No PCIe-spill or unrolled-loop baselines are reported.**
 
-*\*At `T = 16,384`, PyTorch exceeds the RTX 5070 Laptop GPU's 8.1 GB physical VRAM and spills into host RAM over PCIe; Dark Forest fits comfortably inside 1.19 GB VRAM.*
+| `T` | DF Seq SMEM FP32 (ms / MB) | **DF WY FP32 (ms / MB)** | **DF WY TF32 (ms / MB)** | PyTorch Vec WY FP32 (ms / MB) | PyTorch SDPA BF16 (ms / MB) | DF WY vs. PT WY |
+|---:|---:|---:|---:|---:|---:|---:|
+| `512` | `8.90 / 68.3` | **`2.50 / 102.4`** | **`2.48 / 102.4`** | `8.21 / 183.3` | `0.51 / 64.7` | **`3.3×`** |
+| `1,024` | `23.90 / 104.5` | **`5.32 / 235.7`** | **`5.07 / 235.7`** | `16.56 / 356.2` | `1.24 / 113.1` | **`3.1×`** |
+| `2,048` | `33.47 / 177.0` | **`12.09 / 453.6`** | **`10.28 / 453.6`** | `37.61 / 694.2` | `4.22 / 209.9` | **`3.1×`** |
+| `4,096` | `64.89 / 322.0` | **`25.82 / 889.4`** | **`24.90 / 889.4`** | `114.16 / 1,370.1` | `14.74 / 403.5` | **`4.4×`** |
+| `8,192` | — | **`44.40 / 1,761.0`** | **`43.32 / 1,761.0`** | `400.47 / 2,723.3` | `56.62 / 790.8` | **`9.0×`** |
+| `16,384` | — | **`88.64 / 3,504.3`** | **`91.11 / 3,504.3`** | `1,754.45 / 5,429.8` | `254.28 / 1,565.4` | **`19.8×`** |
+
+### 4.4 Honest Hardware & Baseline Caveats
+- **SDPA BF16 comparison:** PyTorch's BF16 FlashAttention/cuDNN SDPA uses lower precision and half the activation memory (`1,565 MB` vs `3,504 MB` at `T=16,384`); it is faster for `T <= 4,096`, while Dark Forest's linear-time WY kernel overtakes it at `T >= 8,192` (`1.28×` faster at `T=8,192`, `2.87×` faster at `T=16,384`).
+- **`flash-linear-attention` (`fla`) status:** Even with a writable local `TRITON_CACHE_DIR`, `fla` fails to compile its Triton runtime helper on this Windows 11 host (`[WinError 623] {Illegal System DLL Relocation}` inside `triton/runtime/tcc/tcc.exe`). Head-to-head comparison against `fla` remains future work on Linux.
+- **Scope:** Single consumer laptop GPU (8 GB VRAM); no multi-GPU or H100/H200 scaling claims are made here.

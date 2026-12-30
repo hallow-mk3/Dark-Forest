@@ -199,12 +199,12 @@ def run_willow_experiment():
 
 
 def run_scaling_experiment():
-    print("\n=== Experiment B: High-Distance Scaling (d=3, 5, 7, 9, 11) & Tail Latency ===")
+    print("\n=== Experiment B: High-Distance Scaling (d=3..21) & Tail Latency ===")
     rows = []
-    for d in (3, 5, 7, 9, 11):
+    for d in (3, 5, 7, 9, 11, 13, 15, 17, 21):
         p = 0.003
-        n_shots = 2000 if d <= 7 else 1000
-        n_lat = 400 if d <= 9 else 250
+        n_shots = 2000 if d <= 7 else (1000 if d <= 11 else (500 if d <= 15 else 250))
+        n_lat = 400 if d <= 9 else (250 if d <= 13 else 120)
         c = stim.Circuit.generated(
             "surface_code:rotated_memory_z",
             distance=d,
@@ -226,8 +226,8 @@ def run_scaling_experiment():
         print(f"\nd={d} (rounds={d}, n_det={c.num_detectors}, shots={n_shots}):")
         row = {"distance": d, "rounds": d, "n_det": c.num_detectors, "n_shots": n_shots}
 
-        # Dark Forest QecDecoder (realtime)
-        df = darkforest.QecDecoder.from_stim_str(stim_text, prior="willow", base_p=p, mode="realtime")
+        # Dark Forest QecDecoder (realtime, exact Stim circuit noise prior)
+        df = darkforest.QecDecoder.from_stim_str(stim_text, prior="circuit", base_p=p, mode="realtime")
         df_preds = np.array(df.decode_batch_b8(det_bytes, n_shots), dtype=np.uint8)
         row["df_ler"] = round(float(np.mean(df_preds != obs_u8)), 6)
         lat_df = []
@@ -256,10 +256,11 @@ def run_scaling_experiment():
 
         # LDPC 3.0.0 BP+OSD
         bp = ldpc.BpOsdDecoder(dem_raw, max_iterations=30)
+        bp_n_lat = n_lat if d <= 15 else min(n_lat, 40)
         bp_preds = bp.batch_decode(dets_u8)[:, 0].astype(np.uint8)
         row["bp_ler"] = round(float(np.mean(bp_preds != obs_u8)), 6)
         lat_bp = []
-        for s in range(n_lat):
+        for s in range(bp_n_lat):
             syn = dets_u8[s]
             t0 = time.perf_counter_ns()
             bp.decode(syn)

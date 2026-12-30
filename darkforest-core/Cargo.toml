@@ -1,6 +1,6 @@
 [package]
 name = "darkforest-core"
-version = "1.3.0"
+version = "1.4.0"
 description = "Deterministic Rust autograd engine for learning the physics of noisy quantum hardware, built on a zero-surprise tensor and CUDA runtime."
 license = "MIT"
 authors = ["Dark Forest contributors"]
@@ -157,6 +157,10 @@ serde_json = { workspace = true }
 log        = { workspace = true }
 env_logger = { workspace = true }
 darkforest-cuda = { path = "../darkforest-cuda", optional = true }
+wgpu            = { version = "24", optional = true }
+pollster        = { version = "0.4", optional = true }
+bytemuck        = { version = "1", features = ["derive"], optional = true }
 
 [features]
 cuda = ["dep:darkforest-cuda", "darkforest-cuda/cuda_kernels"]
+wgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]

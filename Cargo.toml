@@ -4,6 +4,7 @@ members = [
     "darkforest-cuda",
     "darkforest-py",
     "models",
+    "xtask",
 ]
 default-members = [
     "darkforest-core",

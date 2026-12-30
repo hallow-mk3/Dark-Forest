@@ -19,6 +19,14 @@ import sys
 import time
 from pathlib import Path
 
+# Ensure Triton / Inductor caches use a writable local directory inside the workspace
+# so flash-linear-attention (fla) can benchmark cleanly head-to-head.
+_CACHE_ROOT = Path(__file__).resolve().parents[1] / "target" / "triton_cache"
+_CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("TRITON_CACHE_DIR", str(_CACHE_ROOT))
+os.environ.setdefault("TRITON_HOME", str(_CACHE_ROOT))
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(_CACHE_ROOT / "inductor"))
+
 import torch
 import torch.nn.functional as F
 

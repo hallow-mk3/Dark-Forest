@@ -250,51 +250,131 @@ fn evaluate_run(
 
 fn run_scaling_sim() {
     println!("=================================================================================================");
-    println!("  SIMULATED ROTATED SURFACE CODE SCALING BENCHMARK (d = 3, 5, 7, 9, 11 | p_data = 0.004)");
+    println!("  SIMULATED ROTATED SURFACE CODE SCALING BENCHMARK (d = 3..21 | p_data = 0.003 & 0.004)");
     println!("=================================================================================================");
-    let base_p = 0.004;
-    let mut prev_eps: Option<(usize, f64)> = None;
-    for &d in &[3usize, 5, 7, 9, 11] {
-        let rounds = d;
-        let stim = generate_rotated_surface_code_stim(d, rounds, base_p);
-        let t_c = Instant::now();
-        let dem = try_compile_dem_from_stim_str(&stim, None).expect("sim stim compile failed");
-        let c_ms = t_c.elapsed().as_secs_f64() * 1e3;
-        let n_shots = if d <= 7 { 2000usize } else { 500usize };
-        let (syns, obs) = dem.sample_synthetic_shots(&[], n_shots, 0x5CA1_E000 + d as u64);
-        let dec = CircuitBeliefMatchingDecoder::from_dem(&dem, 12, 0.65);
+    for &base_p in &[0.003f64, 0.004f64] {
+        println!("\n  --- p_data = {base_p:.3} (R = d, single-threaded latency + batch LER) ---");
+        let mut prev_eps: Option<(usize, f64)> = None;
+        for &d in &[3usize, 5, 7, 9, 11, 13, 15, 17, 21] {
+            let rounds = d;
+            let stim = generate_rotated_surface_code_stim(d, rounds, base_p);
+            let t_c = Instant::now();
+            let dem = try_compile_dem_from_stim_str(&stim, None).expect("sim stim compile failed");
+            let c_ms = t_c.elapsed().as_secs_f64() * 1e3;
+            let n_shots = if d <= 7 {
+                2000usize
+            } else if d <= 11 {
+                1000usize
+            } else if d <= 15 {
+                500usize
+            } else {
+                250usize
+            };
+            let n_lat = n_shots.min(200);
+            let (syns, obs) = dem.sample_synthetic_shots(&[], n_shots, 0x5CA1_E000 + d as u64 + (base_p * 10000.0) as u64);
+            let dec = CircuitBeliefMatchingDecoder::from_dem(&dem, 12, 0.65);
 
-        let t_d = Instant::now();
-        let errs: usize = (0..n_shots)
-            .into_par_iter()
-            .map_init(
-                || (dec.make_bp_workspace(), dec.make_mwpm_workspace()),
-                |(bp_ws, mwpm_ws), s| {
-                    let (pred, _) = dec.decode_shot_csr_with_mode(
-                        &syns[s],
-                        DecodeMode::Realtime,
-                        s as u64,
-                        bp_ws,
-                        mwpm_ws,
-                    );
-                    (pred != obs[s]) as usize
-                },
-            )
-            .sum();
-        let us = t_d.elapsed().as_secs_f64() * 1e6 / (n_shots as f64);
-        let ler = 100.0 * (errs as f64) / (n_shots as f64);
-        let eps = 100.0
-            * (1.0 - (1.0 - 2.0 * (ler / 100.0)).max(1e-9).powf(1.0 / (rounds as f64)))
-            * 0.5;
-        let lam_s = match prev_eps {
-            Some((pd, pe)) if eps > 1e-6 => format!(" | Lambda({pd}->{d}) = {:.2}x", pe / eps),
-            _ => String::new(),
-        };
+            // Batch LER (multi-threaded)
+            let t_d = Instant::now();
+            let errs: usize = (0..n_shots)
+                .into_par_iter()
+                .map_init(
+                    || (dec.make_bp_workspace(), dec.make_mwpm_workspace()),
+                    |(bp_ws, mwpm_ws), s| {
+                        let (pred, _) = dec.decode_shot_csr_with_mode(
+                            &syns[s],
+                            DecodeMode::Realtime,
+                            s as u64,
+                            bp_ws,
+                            mwpm_ws,
+                        );
+                        (pred != obs[s]) as usize
+                    },
+                )
+                .sum();
+            let batch_us = t_d.elapsed().as_secs_f64() * 1e6 / (n_shots as f64);
+
+            // Single-threaded tail latency (us/round)
+            let mut bp_ws = dec.make_bp_workspace();
+            let mut mwpm_ws = dec.make_mwpm_workspace();
+            let mut lats = Vec::with_capacity(n_lat);
+            for s in 0..n_lat {
+                let t0 = Instant::now();
+                let _ = dec.decode_shot_csr_with_mode(
+                    &syns[s],
+                    DecodeMode::Realtime,
+                    s as u64,
+                    &mut bp_ws,
+                    &mut mwpm_ws,
+                );
+                lats.push(t0.elapsed().as_secs_f64() * 1e6 / (rounds as f64));
+            }
+            lats.sort_by(|a, b| a.total_cmp(b));
+            let p50 = lats[lats.len() / 2];
+            let p95 = lats[(lats.len() * 95) / 100];
+            let p99 = lats[((lats.len() * 99) / 100).min(lats.len() - 1)];
+
+            let ler = 100.0 * (errs as f64) / (n_shots as f64);
+            let eps = 100.0
+                * (1.0 - (1.0 - 2.0 * (ler / 100.0)).max(1e-9).powf(1.0 / (rounds as f64)))
+                * 0.5;
+            let lam_s = match prev_eps {
+                Some((pd, pe)) if eps > 1e-6 && pe > 1e-6 => format!(" | Lam({pd}->{d})={:.2}x", pe / eps),
+                _ => String::new(),
+            };
+            println!(
+                "  d={:2} ({:3}q, {:4} dets, {:5} hes) | c={:5.1}ms | LER={:5.2}% | eps={:.3}% | batch={:5.1}us/shot | 1T p50={:5.2} p95={:5.2} p99={:5.2} us/rd{}",
+                d, d * d, dem.num_detectors, dem.hyperedges.len(), c_ms, ler, eps, batch_us, p50, p95, p99, lam_s
+            );
+            prev_eps = Some((d, eps));
+        }
+    }
+    println!();
+}
+
+fn run_streaming_bench() {
+    use darkforest_core::quantum::{StreamingConfig, StreamingQecDecoder};
+    println!("=================================================================================================");
+    println!("  BOUNDED-MEMORY STREAMING QEC BENCHMARK (R = 1,000 CONTINUOUS ROUNDS | p_data = 0.003)");
+    println!("=================================================================================================");
+    for &d in &[7usize, 11, 15] {
+        let base_p = 0.003;
+        let stim_win = generate_rotated_surface_code_stim(d, 8, base_p);
+        let dem = try_compile_dem_from_stim_str(&stim_win, None).expect("stream dem compile failed");
+        let cfg = StreamingConfig::for_distance(d);
+        let mut sdec = StreamingQecDecoder::from_dem(&dem, cfg).expect("StreamingQecDecoder failed");
+        let mem_kb = (sdec.memory_bytes() as f64) / 1024.0;
+        let dpr = sdec.dets_per_round;
+        let total_rounds = 1000usize;
+        // Sample physically realistic correlated syndromes from the surface-code DEM
+        let n_sample_shots = 200usize;
+        let (syns, _) = dem.sample_synthetic_shots(&[], n_sample_shots, 0x57EA_3000 + d as u64);
+        let mut round_pool: Vec<Vec<bool>> = Vec::new();
+        for syn in &syns {
+            for r in 1..dem.rounds.saturating_sub(1).max(2) {
+                let mut rv = vec![false; dpr];
+                let mut k = 0usize;
+                for (det_i, &(_, _, dr)) in dem.det_coords.iter().enumerate() {
+                    if dr == r as i32 && k < dpr {
+                        rv[k] = syn[det_i];
+                        k += 1;
+                    }
+                }
+                round_pool.push(rv);
+            }
+        }
+        let t0 = Instant::now();
+        for r in 0..total_rounds {
+            let rv = &round_pool[r % round_pool.len()];
+            let _ = sdec.push_round(rv).expect("push_round failed");
+        }
+        let _ = sdec.flush();
+        let wall_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let tel = sdec.telemetry();
         println!(
-            "  d={:2} ({:3} data q, {:4} dets, {:5} hes) | compile={:5.1} ms | LER={:5.2}% | eps={:.3}% | {:6.1} us/shot{}",
-            d, d * d, dem.num_detectors, dem.hyperedges.len(), c_ms, ler, eps, us, lam_s
+            "  d={:2} (W={}, F={}, dets/rd={:3}) | mem={:6.1} KB (const) | {} rds in {:6.1} ms | mean={:6.2} us/rd | p95={:6.2} us/rd | flips={}",
+            d, cfg.window_rounds, cfg.commit_rounds, dpr, mem_kb, tel.rounds_committed, wall_ms, tel.mean_per_round_us, tel.p95_per_round_us, tel.total_logical_flips
         );
-        prev_eps = Some((d, eps));
     }
     println!();
 }
@@ -355,6 +435,7 @@ fn main() {
     let mut mode = DecodeMode::MaxAccuracy;
     let mut run_all = false;
     let mut do_scaling_sim = false;
+    let mut do_streaming_bench = false;
     let mut do_gpu_bench = false;
     let mut recency_wins: usize = 2;
     let mut em_iters: usize = if cfg!(feature = "cuda") { 3 } else { 0 };
@@ -387,6 +468,10 @@ fn main() {
                 do_scaling_sim = true;
                 idx += 1;
             }
+            "--streaming-bench" => {
+                do_streaming_bench = true;
+                idx += 1;
+            }
             "--gpu-bench" => {
                 do_gpu_bench = true;
                 idx += 1;
@@ -401,13 +486,16 @@ fn main() {
     if do_scaling_sim {
         run_scaling_sim();
     }
+    if do_streaming_bench {
+        run_streaming_bench();
+    }
     if do_gpu_bench {
         #[cfg(feature = "cuda")]
         run_gpu_bench();
         #[cfg(not(feature = "cuda"))]
         println!("--gpu-bench requires building with --features cuda");
     }
-    if (do_scaling_sim || do_gpu_bench) && custom_dirs.is_empty() && !run_all {
+    if (do_scaling_sim || do_streaming_bench || do_gpu_bench) && custom_dirs.is_empty() && !run_all {
         return;
     }
 

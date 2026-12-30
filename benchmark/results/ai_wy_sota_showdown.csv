@@ -1,7 +1,13 @@
 BH,C,D,T,df_seq_smem_mb,df_seq_smem_ms,df_wy_fp32_mb,df_wy_fp32_ms,df_wy_tf32_mb,df_wy_tf32_ms,fla_bf16_mb,fla_bf16_ms,fla_error,pytorch_wy_fp32_mb,pytorch_wy_fp32_ms,sdpa_bf16_mb,sdpa_bf16_ms
-32,64,64,512,68.25,8.325,102.38,2.43,102.38,2.268,,,[WinError 5] Access is denied: '\\\\?\\C:\\Users\\hallo\\.triton',183.26,9.929,64.66,0.619
-32,64,64,1024,104.5,19.917,235.66,5.836,235.66,5.426,,,[WinError 5] Access is denied: '\\\\?\\C:\\Users\\hallo\\.triton',356.23,17.079,113.07,1.302
-32,64,64,2048,177.0,38.745,453.57,16.694,453.57,13.779,,,[WinError 5] Access is denied: '\\\\?\\C:\\Users\\hallo\\.triton',694.18,43.421,209.89,4.112
-32,64,64,4096,322.0,72.35,889.39,27.337,889.39,23.441,,,[WinError 5] Access is denied: '\\\\?\\C:\\Users\\hallo\\.triton',1370.07,149.192,403.53,17.476
-32,64,64,8192,,,1761.03,47.778,1761.03,45.379,,,[WinError 5] Access is denied: '\\\\?\\C:\\Users\\hallo\\.triton',2723.3,410.495,790.81,61.635
-32,64,64,16384,,,3504.31,98.754,3504.31,92.12,,,[WinError 5] Access is denied: '\\\\?\\C:\\Users\\hallo\\.triton',5429.81,1414.193,1565.38,256.557
+32,64,64,512,68.25,8.903,102.38,2.504,102.38,2.48,,,"[WinError 623] {Illegal System DLL Relocation}
+The system DLL %hs was relocated in memory. The application will not run",183.26,8.207,64.66,0.505
+32,64,64,1024,104.5,23.903,235.66,5.322,235.66,5.072,,,"[WinError 623] {Illegal System DLL Relocation}
+The system DLL %hs was relocated in memory. The application will not run",356.23,16.563,113.07,1.239
+32,64,64,2048,177.0,33.469,453.57,12.09,453.57,10.283,,,"[WinError 623] {Illegal System DLL Relocation}
+The system DLL %hs was relocated in memory. The application will not run",694.18,37.607,209.89,4.221
+32,64,64,4096,322.0,64.888,889.39,25.815,889.39,24.902,,,"[WinError 623] {Illegal System DLL Relocation}
+The system DLL %hs was relocated in memory. The application will not run",1370.07,114.155,403.53,14.742
+32,64,64,8192,,,1761.03,44.395,1761.03,43.315,,,"[WinError 623] {Illegal System DLL Relocation}
+The system DLL %hs was relocated in memory. The application will not run",2723.3,400.471,790.81,56.616
+32,64,64,16384,,,3504.31,88.636,3504.31,91.108,,,"[WinError 623] {Illegal System DLL Relocation}
+The system DLL %hs was relocated in memory. The application will not run",5429.81,1754.453,1565.38,254.281

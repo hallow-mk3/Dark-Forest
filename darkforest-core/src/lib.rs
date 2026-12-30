@@ -29,11 +29,16 @@ pub use autograd::{checkpoint, no_grad};
 pub use data::{DataLoader, Dataset, TensorDataset};
 pub use engine::{
     gated_delta_scan_bwd_cpu, gated_delta_scan_fwd_cpu, load_gpt2_safetensors,
-    save_gpt2_safetensors, BPETokenizer, ByteTokenizer, CharTokenizer, Engine, EngineConfig,
-    GatedDeltaConfig, GatedDeltaGrads, GenerationReport, HouseholderStateTracker, HybridDeltaBlock,
+    save_gpt2_safetensors, BPETokenizer, ByteTokenizer, CharTokenizer, ComputeBackendKind,
+    CpuGatedDeltaBackend, Engine, EngineConfig, GatedDeltaBackend, GatedDeltaConfig,
+    GatedDeltaGrads, GenerationReport, HouseholderStateTracker, HybridDeltaBlock,
     HybridDeltaLM, HybridDeltaLMConfig, HybridDeltaLMState, SafeTensorsFile, SamplerConfig,
     StaticGPT2, StaticLoRAConfig, StaticLoRAGPT2, Tokenizer,
 };
+#[cfg(feature = "cuda")]
+pub use engine::CudaGatedDeltaBackend;
+#[cfg(feature = "wgpu")]
+pub use engine::{WgpuGatedDeltaBackend, WgpuMatmulBackend};
 pub use optimizer::{AdamW, OffloadedAdamW, SGD};
 pub use scheduler::{CosineAnnealingLR, ExponentialLR, LRScheduler, StepLR};
 pub use tensor::{DType, Device, Shape, Tensor};

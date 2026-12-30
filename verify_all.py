@@ -30,10 +30,10 @@ def log_suite(name: str):
 def test_cargo_workspace():
     log_suite("1. Rust Workspace Unit Tests (cargo test --workspace)")
     t0 = time.perf_counter()
-    res = subprocess.run(["cargo", "test", "--workspace"], capture_output=True, text=True)
+    res = subprocess.run(["cargo", "test", "--workspace", "--release"], capture_output=True, text=True)
     if res.returncode != 0 and "LNK1104" in (res.stdout + res.stderr):
         time.sleep(2.0)
-        res = subprocess.run(["cargo", "test", "--workspace"], capture_output=True, text=True)
+        res = subprocess.run(["cargo", "test", "--workspace", "--release"], capture_output=True, text=True)
     with open("logs/cargo_test_workspace.log", "w") as f:
         f.write(res.stdout + "\n" + res.stderr)
     duration = time.perf_counter() - t0
@@ -55,7 +55,7 @@ def test_cargo_workspace():
 def test_cargo_grad_check():
     log_suite("2. Autograd & Mathematical Gradient Checks (cargo run --bin grad_check)")
     t0 = time.perf_counter()
-    res = subprocess.run(["cargo", "run", "--bin", "grad_check"], capture_output=True, text=True)
+    res = subprocess.run(["cargo", "run", "--release", "--bin", "grad_check"], capture_output=True, text=True)
     with open("logs/cargo_grad_check.log", "w") as f:
         f.write(res.stdout + "\n" + res.stderr)
     duration = time.perf_counter() - t0
@@ -338,7 +338,7 @@ def test_milestone1_mlp():
 def test_resnet_cifar():
     log_suite("13. CNN & ResNet CIFAR Autograd & Convergence (cargo test --test resnet18_cifar_test)")
     t0 = time.perf_counter()
-    res = subprocess.run(["cargo", "test", "--test", "resnet18_cifar_test"], capture_output=True, text=True)
+    res = subprocess.run(["cargo", "test", "--release", "--test", "resnet18_cifar_test"], capture_output=True, text=True)
     with open("logs/resnet18_cifar_test.log", "w") as f:
         f.write(res.stdout + "\n" + res.stderr)
     duration = time.perf_counter() - t0
@@ -355,6 +355,74 @@ def test_resnet_cifar():
     print(f"[PASS] {passed} ResNet CIFAR architectural autograd & convergence tests passed in {duration:.2f}s")
     print(f"       -> Full log saved to logs/resnet18_cifar_test.log")
     return True, passed, duration
+
+
+def verify_willow_checksums():
+    log_suite("14. Willow Dataset SHA-256 Provenance Check")
+    import hashlib
+    from pathlib import Path
+    t0 = time.perf_counter()
+    manifest = Path("data/WILLOW_SHA256SUMS.txt")
+    if not manifest.exists():
+        print("[FAIL] Missing data/WILLOW_SHA256SUMS.txt")
+        return False, 0, time.perf_counter() - t0
+    ok = True
+    count = 0
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        expected, rel = line.split(None, 1)
+        fp = Path(rel)
+        if not fp.exists():
+            print(f"[FAIL] Missing dataset file: {rel}")
+            ok = False
+            continue
+        actual = hashlib.sha256(fp.read_bytes()).hexdigest()
+        if actual != expected:
+            print(f"[FAIL] SHA-256 mismatch for {rel}: expected {expected}, got {actual}")
+            ok = False
+            continue
+        count += 1
+    dt = time.perf_counter() - t0
+    if ok:
+        print(f"[PASS] Verified {count} Willow dataset SHA-256 checksums in {dt:.2f}s")
+    return ok, count, dt
+
+
+def verify_qec_sdk_pytest():
+    log_suite("15. Python QEC SDK Integration Tests (pytest)")
+    t0 = time.perf_counter()
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(os.getcwd(), "darkforest-py", "python")
+    res = subprocess.run(
+        [sys.executable, "-m", "pytest", "-v", "darkforest-py/tests/test_qec_sdk.py"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    dt = time.perf_counter() - t0
+    passed = res.stdout.count(" PASSED")
+    if res.returncode == 0:
+        print(f"[PASS] {passed} Python SDK tests passed in {dt:.2f}s")
+        return True, passed, dt
+    print(f"[FAIL] pytest failed:\n{res.stdout[-1000:]}\n{res.stderr[-500:]}")
+    return False, 0, dt
+
+
+def verify_openqasm3_scipy_bridge():
+    log_suite("16. Independent SciPy Lindblad & Calibrated Transmon Bridge")
+    t0 = time.perf_counter()
+    res = subprocess.run(
+        [sys.executable, "scripts/run_ibm_qpu_bridge.py"],
+        capture_output=True,
+        text=True,
+    )
+    dt = time.perf_counter() - t0
+    if res.returncode == 0:
+        print(f"[PASS] OpenQASM 3.0 + SciPy Lindblad cross-check passed in {dt:.2f}s")
+        return True, 1, dt
+    print(f"[FAIL] bridge check failed:\n{res.stdout}\n{res.stderr}")
+    return False, 0, dt
 
 
 def main():
@@ -377,6 +445,9 @@ def main():
         test_lora_finetune_smoke,
         test_lora_merge_weights,
         test_darkforest_cli,
+        verify_willow_checksums,
+        verify_qec_sdk_pytest,
+        verify_openqasm3_scipy_bridge,
     ]
 
     total_passed = 0
@@ -395,7 +466,7 @@ def main():
 
     print(f"\n================================================================================")
     print(f" VERIFICATION SUMMARY")
-    print(f" Status: {'[PASS] ALL 13 SUITES PASSED' if all_ok else '[FAIL] SOME SUITES FAILED'}")
+    print(f" Status: {'[PASS] ALL ' + str(len(suites)) + ' SUITES PASSED' if all_ok else '[FAIL] SOME SUITES FAILED'}")
     print(f" Suites Breakdown:")
     for name, ok, count, dur in suite_results:
         status_str = "PASS" if ok else "FAIL"

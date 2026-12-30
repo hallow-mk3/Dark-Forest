@@ -27,7 +27,7 @@ function Find-Vcvars64 {
 }
 
 try {
-    $Version = "1.3.0"
+    $Version = "1.4.0"
     $BundleDir = Join-Path $RepoRoot "dist\darkforest-qec-$Version-win64"
     $Vcvars = Find-Vcvars64
     $CliFeatures = if ($CpuOnly) { "" } else { "--features cuda" }

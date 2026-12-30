@@ -1,5 +1,5 @@
 {
-  "darkforest_version": "1.2.0",
+  "darkforest_version": "1.3.0",
   "darkforest_reported": {
     "gate_name": "X",
     "dt": 0.15,
@@ -9,6 +9,18 @@
   },
   "scipy_coherent_overlap": 0.979097,
   "scipy_lindblad_bowdrey_fidelity": 0.979893,
+  "calibrated_transmon_sim": {
+    "t1_us": 150.0,
+    "t2_us": 100.0,
+    "cryo_fir": [
+      0.85,
+      0.15
+    ],
+    "readout_assignment_err": 0.015,
+    "avg_gate_fidelity": 0.985604,
+    "x_gate_p1_with_readout": 0.966187
+  },
+  "hardware_execution": "simulation_only_awaiting_qpu_access",
   "qasm_path": "C:\\Users\\hallo\\Flow-Space\\Dev\\ML\\dark forest\\benchmark\\results\\dem_bridge_tls_probe.qasm",
   "ibm_submitted": false
 }

@@ -10,7 +10,9 @@
 
 pub mod adjoint;
 pub mod autonomous_qpu;
+pub mod backend;
 pub mod blossom_mwpm;
+pub mod boundary_mps;
 pub mod bp_mwpm;
 pub mod channel;
 pub mod complex;
@@ -27,6 +29,7 @@ pub mod lindblad;
 pub mod measurement;
 pub mod mitigation;
 pub mod mps_tebd;
+pub mod mwpm_sparse;
 pub mod neural_2q;
 pub mod neural_coset;
 pub mod neural_delta_decoder;
@@ -42,6 +45,7 @@ pub mod qec_5q_syndrome;
 pub mod qec_ffi;
 pub mod rb;
 pub mod self_healing_qec;
+pub mod sparse_blossom;
 pub mod stim_dem;
 pub mod streaming_qec;
 pub mod surface_code_3d;
@@ -51,7 +55,18 @@ pub use adjoint::{
     lindblad_evolve_driven_adjoint_batch,
 };
 pub use autonomous_qpu::{AutonomousQPUStabilizer, StabilizerCheckpoint};
-pub use blossom_mwpm::{max_weight_matching_general, solve_surface_code_mwpm};
+pub use backend::{BackendKind, CpuBpBackend, CpuLindbladBackend, QecBpBackend, QuantumLindbladBackend};
+#[cfg(feature = "cuda")]
+pub use backend::{CudaBpBackend, CudaLindbladBackend};
+#[cfg(feature = "wgpu")]
+pub use backend::{WgpuBpBackend, WgpuLindbladBackend};
+pub use blossom_mwpm::{
+    max_weight_matching_general, solve_surface_code_mwpm, solve_surface_code_mwpm_ws,
+    BlossomWorkspace,
+};
+pub use boundary_mps::{BoundaryInterHook, BoundaryIntraEdge, BoundaryMpsDecoder};
+pub use mwpm_sparse::{solve_pruned_components_mwpm_ws, SparseMwpmWorkspace};
+pub use sparse_blossom::SparseBlossomWorkspace;
 pub use bp_mwpm::{HyperEdge, JointHypergraphBp};
 pub use channel::{
     amplitude_damping_kraus, apply_kraus, cptp_penalty, depolarizing_kraus, phase_damping_kraus,

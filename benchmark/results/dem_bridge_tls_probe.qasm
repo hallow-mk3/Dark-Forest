@@ -2,7 +2,7 @@ OPENQASM 3.0;
 include "stdgates.inc";
 defcalgrammar "openpulse";
 
-// Dark Forest v1.2.0 DemPhysicsBridge TLS-decoupling pulse
+// Dark Forest v1.3.0 DemPhysicsBridge TLS-decoupling pulse
 // dt=1.5000 ns, slices=16, full_scale=1.434480 rad/ns
 cal {
     frame d0 = newframe(d0_port, 0.050000ghz, 0.0);
