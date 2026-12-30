@@ -2,8 +2,8 @@
 
 **A specialized, deterministic Rust + multi-backend GPU engine for circuit-level Quantum Error Correction (QEC) and differentiable open-quantum-system physics.**
 
-[![CI](https://github.com/hallow-mk3/Dark-Forest/actions/workflows/ci.yml/badge.svg)](https://github.com/hallow-mk3/Dark-Forest/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/hallow-mk3/Dark-Forest)](https://github.com/hallow-mk3/Dark-Forest/releases)
+[![CI](https://github.com/swasthikshetty-codez/Dark-Forest/actions/workflows/ci.yml/badge.svg)](https://github.com/swasthikshetty-codez/Dark-Forest/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/swasthikshetty-codez/Dark-Forest)](https://github.com/swasthikshetty-codez/Dark-Forest/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **Scope & Positioning:** Dark Forest is **not** a general-purpose PyTorch replacement. It is a focused Rust/C99/GPU engine for real-time QEC decoding, exact `f64` Lindblad adjoints, and custom sequence-modeling kernels that plugs into PyTorch via `darkforest.torch_ops` and runs standalone without Python on QPU control hosts.
@@ -53,7 +53,7 @@ Exact Higgott–Gidney **Sparse Blossom** (`sparse_blossom.rs`, even-integer `i6
 ## Quick Start (Unified `cargo xtask`)
 
 ```bash
-git clone https://github.com/hallow-mk3/Dark-Forest
+git clone https://github.com/swasthikshetty-codez/Dark-Forest
 cd Dark-Forest
 cargo xtask test                  # Rust unit & integration tests
 cargo xtask verify-c99            # Build shared C99 library + run smoke test

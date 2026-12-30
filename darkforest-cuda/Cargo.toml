@@ -3,7 +3,7 @@ name = "darkforest-cuda"
 version = "1.4.0"
 description = "Custom CUDA kernels for Dark Forest (FlashAttention-2, Delta-Rule scan, f64 Lindblad adjoint, batched QEC Belief Propagation)."
 license = "MIT"
-repository = "https://github.com/hallow-mk3/Dark-Forest"
+repository = "https://github.com/swasthikshetty-codez/Dark-Forest"
 edition = "2021"
 build = "build.rs"
 
