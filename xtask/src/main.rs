@@ -111,7 +111,15 @@ fn has_cmd(name: &str) -> bool {
 fn cmd_build_python(use_cuda: bool) -> Result<(), String> {
     let root = repo_root();
     let features = if use_cuda { "python,cuda" } else { "python" };
-    if has_cmd("maturin") {
+    let py = if has_cmd("python") {
+        "python"
+    } else {
+        "python3"
+    };
+    let in_venv = env::var_os("VIRTUAL_ENV").is_some() || env::var_os("CONDA_PREFIX").is_some();
+    let mut use_pythonpath = false;
+
+    if has_cmd("maturin") && in_venv {
         let mut m = Command::new("maturin");
         m.current_dir(&root).args([
             "develop",
@@ -121,7 +129,46 @@ fn cmd_build_python(use_cuda: bool) -> Result<(), String> {
             "--features",
             features,
         ]);
-        run(m, "Build & install darkforest-py via maturin")?;
+        run(m, "Build & install darkforest-py via maturin develop")?;
+    } else if has_cmd("maturin") {
+        let wheels_dir = root.join("target").join("wheels");
+        if wheels_dir.exists() {
+            let _ = std::fs::remove_dir_all(&wheels_dir);
+        }
+        std::fs::create_dir_all(&wheels_dir)
+            .map_err(|e| format!("failed to create {}: {e}", wheels_dir.display()))?;
+
+        let mut m = Command::new("maturin");
+        m.current_dir(&root).args([
+            "build",
+            "--release",
+            "--manifest-path",
+            "darkforest-py/Cargo.toml",
+            "--features",
+            features,
+            "-i",
+            py,
+            "--out",
+            "target/wheels",
+        ]);
+        run(m, "Build darkforest-py wheel via maturin build")?;
+
+        let whl = std::fs::read_dir(&wheels_dir)
+            .map_err(|e| format!("failed to read {}: {e}", wheels_dir.display()))?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("whl"))
+            .ok_or_else(|| format!("no .whl artifact found in {}", wheels_dir.display()))?;
+
+        let mut pip = Command::new(py);
+        pip.current_dir(&root).args([
+            "-m",
+            "pip",
+            "install",
+            "--force-reinstall",
+            "--no-deps",
+            whl.to_str().unwrap(),
+        ]);
+        run(pip, &format!("Install wheel {}", whl.display()))?;
     } else {
         let mut b = Command::new("cargo");
         b.current_dir(&root)
@@ -141,12 +188,15 @@ fn cmd_build_python(use_cuda: bool) -> Result<(), String> {
         std::fs::copy(&src, &dst)
             .map_err(|e| format!("failed to copy {} -> {}: {e}", src.display(), dst.display()))?;
         eprintln!("==> Installed {}", dst.display());
+        use_pythonpath = true;
     }
 
-    let mut pt = Command::new("pytest");
-    pt.current_dir(&root)
-        .env("PYTHONPATH", root.join("darkforest-py").join("python"))
-        .args(["-v", "darkforest-py/tests/test_qec_sdk.py"]);
+    let mut pt = Command::new(py);
+    pt.current_dir(&root);
+    if use_pythonpath {
+        pt.env("PYTHONPATH", root.join("darkforest-py").join("python"));
+    }
+    pt.args(["-m", "pytest", "-v", "darkforest-py/tests/test_qec_sdk.py"]);
     run(pt, "Run Python SDK pytest suite")?;
     Ok(())
 }
