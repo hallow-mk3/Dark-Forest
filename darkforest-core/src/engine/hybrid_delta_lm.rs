@@ -23,7 +23,7 @@
 use crate::autograd::Value;
 use crate::nn::transformer::LayerNorm;
 use crate::nn::{Embedding, Linear, PosEmbedding};
-use crate::quantum::ops::{div_scalar_val, mul_scalar_val, one_minus, sigmoid, sqrt_safe};
+use crate::ops::scalar::{div_scalar_val, mul_scalar_val, one_minus, sigmoid, sqrt_safe};
 use crate::tensor::Tensor;
 use anyhow::{bail, Result};
 

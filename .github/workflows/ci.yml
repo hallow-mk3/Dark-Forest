@@ -42,6 +42,13 @@ jobs:
       - name: Cargo Check Workspace
         run: cargo check --workspace --all-targets
 
+      - name: Verify Decoupled Subsystem Feature Matrix
+        run: |
+          cargo check -p darkforest-core --lib --no-default-features
+          cargo check -p darkforest-core --lib --no-default-features --features quantum
+          cargo check -p darkforest-core --lib --no-default-features --features ai
+          cargo check -p darkforest-core --lib --no-default-features --features "ai,cluster"
+
       - name: Run Rust Tests & Verify C99 ABI (unified xtask)
         run: |
           cargo xtask test

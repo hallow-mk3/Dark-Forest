@@ -283,8 +283,8 @@ impl DifferentiableDeltaMemoryCell {
         let ones = Value::leaf(Tensor::from_vec(vec![1.0f32; d], vec![d, 1])?);
         let norm_sq = sq.matmul(&ones)?.reshape(vec![1])?; // [1]
         let eps = Value::leaf(Tensor::from_vec(vec![1e-5f32], vec![1])?);
-        let norm = crate::quantum::ops::sqrt_safe(&norm_sq.add(&eps)?)?;
-        crate::quantum::ops::div_scalar_val(x, &norm)
+        let norm = crate::ops::scalar::sqrt_safe(&norm_sq.add(&eps)?)?;
+        crate::ops::scalar::div_scalar_val(x, &norm)
     }
 
     /// Run a sequence of context tokens `(ctx_keys[t], ctx_vals[t])` (each `[1, d_in]`)
@@ -297,8 +297,8 @@ impl DifferentiableDeltaMemoryCell {
         query_x: &Value,
     ) -> Result<Value> {
         let d = self.d_mem;
-        let alpha = crate::quantum::ops::sigmoid(&self.alpha_logit)?;
-        let beta = crate::quantum::ops::sigmoid(&self.beta_logit)?.scale(1.2)?;
+        let alpha = crate::ops::scalar::sigmoid(&self.alpha_logit)?;
+        let beta = crate::ops::scalar::sigmoid(&self.beta_logit)?.scale(1.2)?;
 
         let mut mem = Value::leaf(Tensor::zeros(vec![d, d]));
 
@@ -309,7 +309,7 @@ impl DifferentiableDeltaMemoryCell {
 
             // Predictive read: pred = k * M -> [1, d]
             let pred = k.matmul(&mem)?;
-            let decayed_pred = crate::quantum::ops::mul_scalar_val(&pred, &alpha)?;
+            let decayed_pred = crate::ops::scalar::mul_scalar_val(&pred, &alpha)?;
             let err = v.sub(&decayed_pred)?; // [1, d]
 
             // Outer product delta = k^T * err -> [d, d]
@@ -317,8 +317,8 @@ impl DifferentiableDeltaMemoryCell {
             let delta = k_t.matmul(&err)?; // [d, d]
 
             // M_t = alpha * M_{t-1} + beta * delta
-            let decayed_m = crate::quantum::ops::mul_scalar_val(&mem, &alpha)?;
-            let step_m = crate::quantum::ops::mul_scalar_val(&delta, &beta)?;
+            let decayed_m = crate::ops::scalar::mul_scalar_val(&mem, &alpha)?;
+            let step_m = crate::ops::scalar::mul_scalar_val(&delta, &beta)?;
             mem = decayed_m.add(&step_m)?;
         }
 

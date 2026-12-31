@@ -14,6 +14,7 @@ pub mod layernorm;
 pub mod matmul;
 pub mod norm;
 pub mod reduction;
+pub mod scalar;
 pub mod shape;
 pub mod softmax;
 

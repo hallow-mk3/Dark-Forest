@@ -55,6 +55,23 @@ flowchart LR
 2. Gate any backend-specific dependencies behind an optional Cargo feature in `darkforest-core/Cargo.toml` so CPU-only builds stay zero-config.
 3. Add a parity test in `backend.rs` asserting max absolute LLR discrepancy `< 1e-2` vs `CpuBpBackend` on a compiled surface-code DEM.
 
+## Using Dark Forest as a Root Dependency
+
+`darkforest-core` separates its shared tensor/autograd/optimizer root from its domain subsystems via Cargo features (`default = ["quantum", "ai", "cluster"]`) and exposes a stable `darkforest_core::prelude`:
+
+```toml
+# Shared root only (Tensor, Value autograd, ops, optimizers, schedulers)
+darkforest-core = { git = "https://github.com/Entropy-surf/Dark-Forest", default-features = false }
+
+# Downstream Quantum Computing framework
+darkforest-core = { git = "https://github.com/Entropy-surf/Dark-Forest", default-features = false, features = ["quantum"] }
+
+# Downstream AI framework (+ optional distributed cluster)
+darkforest-core = { git = "https://github.com/Entropy-surf/Dark-Forest", default-features = false, features = ["ai", "cluster"] }
+```
+
+Add `"cuda"` or `"wgpu"` to `features` for GPU acceleration.
+
 ## Common Commands
 
 ```bash

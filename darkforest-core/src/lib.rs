@@ -3,30 +3,74 @@
 //! Architecture: Tensor → Autograd Graph → Complex/Wirtinger Quantum Physics Engine → Optimizer
 
 pub mod autograd;
+#[cfg(feature = "cluster")]
 pub mod cluster;
+#[cfg(feature = "ai")]
 pub mod data;
 pub mod dispatch;
+#[cfg(feature = "ai")]
 pub mod engine;
 pub mod functional;
 pub mod grad_check;
+#[cfg(feature = "ai")]
 pub mod nn;
 pub mod ops;
 pub mod optimizer;
+#[cfg(feature = "ai")]
 pub mod provenance;
+#[cfg(feature = "quantum")]
 pub mod quantum;
 pub mod scheduler;
+#[cfg(feature = "ai")]
 pub mod semantic_type;
 pub mod tensor;
 
+/// Stable root prelude for downstream Quantum and AI frameworks.
+pub mod prelude {
+    pub use crate::autograd::{checkpoint, no_grad, Value};
+    pub use crate::cuda_sync;
+    pub use crate::ops::scalar::{
+        div_scalar_val, mul_scalar_val, one_minus, pow2, sigmoid, softplus, sqrt_safe,
+    };
+    pub use crate::optimizer::{AdamW, OffloadedAdamW, SGD};
+    pub use crate::scheduler::{CosineAnnealingLR, ExponentialLR, LRScheduler, StepLR};
+    pub use crate::tensor::{DType, Device, Shape, Tensor};
+
+    #[cfg(feature = "ai")]
+    pub use crate::engine::{
+        ComputeBackendKind, CpuGatedDeltaBackend, Engine, EngineConfig, GatedDeltaBackend,
+        GatedDeltaConfig, GatedDeltaGrads, HouseholderStateTracker, HybridDeltaBlock,
+        HybridDeltaLM, HybridDeltaLMConfig, HybridDeltaLMState, SafeTensorsFile, StaticGPT2,
+        StaticLoRAConfig, StaticLoRAGPT2, Tokenizer,
+    };
+
+    #[cfg(feature = "cluster")]
+    pub use crate::cluster::{
+        all_gather, all_reduce_ring, broadcast, reduce_scatter, ClusterBackend, ClusterConfig,
+        DistributedDataParallel, ReduceOp, Transport,
+    };
+
+    #[cfg(feature = "quantum")]
+    pub use crate::quantum::{
+        backend::{QecBpBackend, QuantumLindbladBackend},
+        complex::ComplexValue,
+    };
+}
+
+#[cfg(feature = "cluster")]
 pub use cluster::{
     all_gather, all_reduce_ring, broadcast, reduce_scatter, ChannelHub, ChannelTransport,
     ClusterBackend, ClusterConfig, DistributedDataParallel, ReduceOp, TcpTransport, Transport,
 };
+#[cfg(feature = "ai")]
 pub use provenance::{AuditReport, ProvenanceChain, StepCommitment};
+#[cfg(feature = "ai")]
 pub use semantic_type::{SemanticConcept, SemanticContract, TypeCheckResult};
 
 pub use autograd::{checkpoint, no_grad};
+#[cfg(feature = "ai")]
 pub use data::{DataLoader, Dataset, TensorDataset};
+#[cfg(feature = "ai")]
 pub use engine::{
     gated_delta_scan_bwd_cpu, gated_delta_scan_fwd_cpu, load_gpt2_safetensors,
     save_gpt2_safetensors, BPETokenizer, ByteTokenizer, CharTokenizer, ComputeBackendKind,
@@ -35,9 +79,9 @@ pub use engine::{
     HybridDeltaLM, HybridDeltaLMConfig, HybridDeltaLMState, SafeTensorsFile, SamplerConfig,
     StaticGPT2, StaticLoRAConfig, StaticLoRAGPT2, Tokenizer,
 };
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "ai", feature = "cuda"))]
 pub use engine::CudaGatedDeltaBackend;
-#[cfg(feature = "wgpu")]
+#[cfg(all(feature = "ai", feature = "wgpu"))]
 pub use engine::{WgpuGatedDeltaBackend, WgpuMatmulBackend};
 pub use optimizer::{AdamW, OffloadedAdamW, SGD};
 pub use scheduler::{CosineAnnealingLR, ExponentialLR, LRScheduler, StepLR};
@@ -224,6 +268,7 @@ mod cuda_tests {
     }
 
     #[test]
+    #[cfg(feature = "ai")]
     fn cuda_tiny_transformer_loss_runs_on_device() {
         use crate::nn::transformer::{GPT2Config, GPT2};
 

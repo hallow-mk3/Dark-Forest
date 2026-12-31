@@ -156,11 +156,15 @@ serde      = { workspace = true }
 serde_json = { workspace = true }
 log        = { workspace = true }
 env_logger = { workspace = true }
-darkforest-cuda = { path = "../darkforest-cuda", optional = true }
+darkforest-cuda = { version = "1.4.0", path = "../darkforest-cuda", optional = true }
 wgpu            = { version = "24", optional = true }
 pollster        = { version = "0.4", optional = true }
 bytemuck        = { version = "1", features = ["derive"], optional = true }
 
 [features]
+default = ["quantum", "ai", "cluster"]
+quantum = []
+ai = []
+cluster = []
 cuda = ["dep:darkforest-cuda", "darkforest-cuda/cuda_kernels"]
 wgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
