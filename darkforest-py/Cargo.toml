@@ -1,6 +1,6 @@
 [package]
 name = "darkforest-py"
-version = "1.4.0"
+version = "1.5.0"
 description = "Python bindings for the Dark Forest ML runtime"
 license = "MIT"
 authors = ["Dark Forest contributors"]
@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pyo3 = { version = "0.22", features = ["extension-module"], optional = true }
-darkforest-core = { version = "1.4.0", path = "../darkforest-core", optional = true }
+darkforest-core = { version = "1.5.0", path = "../darkforest-core", optional = true }
 anyhow = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 

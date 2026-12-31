@@ -247,7 +247,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "darkforest-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -267,14 +267,14 @@ dependencies = [
 
 [[package]]
 name = "darkforest-cuda"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "darkforest-py"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "darkforest-core",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "models"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "darkforest-core",
@@ -1692,7 +1692,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.4.0"
+version = "1.5.0"
 
 [[package]]
 name = "zerocopy"
